@@ -29,3 +29,49 @@ jobs:
           sudo systemctl daemon-reload
           sudo systemctl start poopec_2.service
           sudo test -f /var/lib/poopec_2/poopec_2.sqlite3
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: poopec-2-vps
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install tested revision and verify service
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          host=popoviktorv@62.84.126.217
+          : "${VPS_SSH_KEY:?Configure the VPS_SSH_KEY repository secret}"
+          : "${VPS_KNOWN_HOSTS:?Configure the VPS_KNOWN_HOSTS repository secret}"
+          install -d -m 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh_opts=(-i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
+          stage=$(ssh "${ssh_opts[@]}" "$host" 'mktemp -d')
+          [[ "$stage" =~ ^/tmp/tmp\.[a-zA-Z0-9]+$ ]]
+          trap 'ssh "${ssh_opts[@]}" "$host" "rm -rf -- $stage"' EXIT
+          git archive HEAD | ssh "${ssh_opts[@]}" "$host" "tar xf - -C '$stage'"
+          ssh "${ssh_opts[@]}" "$host" "cd '$stage' && sh install.sh"
+          ssh "${ssh_opts[@]}" "$host" 'bash -se' <<'REMOTE'
+          set -eu
+          config=/etc/poopec_2/live.env
+          if sudo grep -q '^POOPEC_MIN_CONFIRMATIONS=' "$config"; then
+            sudo sed -i 's/^POOPEC_MIN_CONFIRMATIONS=.*/POOPEC_MIN_CONFIRMATIONS=2/' "$config"
+          else
+            printf '\nPOOPEC_MIN_CONFIRMATIONS=2\n' | sudo tee -a "$config" >/dev/null
+          fi
+          sudo systemctl restart poopec_2
+          sleep 5
+          systemctl is-active --quiet poopec_2
+          pid=$(systemctl show -p MainPID --value poopec_2)
+          sudo cat "/proc/$pid/environ" | tr '\0' '\n' | grep -Fx POOPEC_MIN_CONFIRMATIONS=2
+          REMOTE
