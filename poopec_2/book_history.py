@@ -7,12 +7,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from threading import Event, Thread
 
-from zipfile import BadZipFile
-
 import requests
 
-from .book_archive import BOOK_RSI_PERIOD, preload
 from .state import connect, state_root
+
+
+BOOK_RSI_PERIOD = 25
+MIN_SAMPLED_SLOTS = 48  # 80% of the 60 five-second slots in a bar.
 
 
 def database():
@@ -49,12 +50,6 @@ def sampling(loop):
 
     def collect():
         with requests.Session() as session:
-            try:
-                with closing(database()) as db:
-                    preload(session, datetime.now(UTC), db)
-            except (BadZipFile, requests.RequestException, OSError, sqlite3.Error,
-                    KeyError, TypeError, ValueError) as exc:
-                logging.warning("Book history preload failed: %s", exc)
             while not stop.is_set():
                 try:
                     record_depth(session)
@@ -76,37 +71,27 @@ def sampling(loop):
 
 
 def book_reading(as_of):
+    cutoff = int(as_of.timestamp()) // 300 * 300
     with closing(database()) as db:
-        rows = db.execute("SELECT end, total/samples FROM bars WHERE end <= ? "
-                          "ORDER BY end DESC LIMIT 1000", (int(as_of.timestamp()),)).fetchall()
-    history = []
-    for end, value in rows:
-        if history and history[-1][0] - end != 300:
+        rows = db.execute("SELECT end, total/samples, samples, last_slot FROM bars WHERE end <= ? "
+                          "ORDER BY end DESC LIMIT 1000", (cutoff,)).fetchall()
+    values = []
+    expected = cutoff
+    for end, mean, samples, last_slot in rows:
+        if end != expected or samples < MIN_SAMPLED_SLOTS or last_slot * 5 < end - 15:
             break
-        history.append((end, value))
-    values = [value for _, value in reversed(history)]
-    seed = []
-    if 0 < len(history) < 1000:
-        with closing(database()) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='archive_seed'").fetchone():
-                seed = [row[0] for row in db.execute(
-                    "SELECT mean FROM archive_seed WHERE end BETWEEN ? AND ? ORDER BY end",
-                    (history[-1][0] - 4*86400, history[-1][0] - 300))]
-    score = historical_rsi(values, seed)
-    end, value = history[0]
-    return datetime.fromtimestamp(end, UTC), value, score
+        values.append(mean)
+        expected -= 300
+    score = historical_rsi(reversed(values))
+    _, mean, _, last_slot = rows[0]
+    return datetime.fromtimestamp(last_slot * 5, UTC), mean, score
 
 
-def historical_rsi(means, seed=()):
+def historical_rsi(means):
     previous = None
     gain = loss = 0.0
     changes = 0
-    # Carry smoothed gains and losses across the archive/live boundary, but
-    # never count the difference between the two feeds as a market move.
-    for value in [*seed, None, *means]:
-        if value is None:
-            previous = None
-            continue
+    for value in means:
         if not -1 <= value <= 1:
             raise ValueError("Invalid historical book imbalance")
         if previous is not None:

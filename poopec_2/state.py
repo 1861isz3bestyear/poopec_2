@@ -26,9 +26,6 @@ def connect(root):
                                "samples INTEGER NOT NULL, last_slot INTEGER NOT NULL)")
                     if legacy.is_file():
                         db.execute("INSERT INTO bars SELECT * FROM old.bars")
-                        if db.execute("SELECT 1 FROM old.sqlite_master WHERE name='archive_seed'").fetchone():
-                            db.execute("CREATE TABLE archive_seed (end INTEGER PRIMARY KEY, mean REAL)")
-                            db.execute("INSERT INTO archive_seed SELECT * FROM old.archive_seed")
             if legacy.is_file():
                 db.execute("DETACH DATABASE old")
         return db

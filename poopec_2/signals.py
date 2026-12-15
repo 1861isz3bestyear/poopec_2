@@ -40,7 +40,7 @@ class Signals:
 def _direction(rate: float | None) -> int:
     if rate is None:
         return 0
-    return int(rate > 70) - int(rate < 30)
+    return int(rate >= 70) - int(rate <= 30)
 
 
 

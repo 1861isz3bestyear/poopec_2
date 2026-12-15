@@ -305,11 +305,11 @@ def main():
                         journal = journals[pair]
                         record = trade_cycle(client, settings[pair], journal, session,
                                              min_confirmations=args.min_confirmations,
-                                             shared=root / "snapshot-okx-book-rsi14.json", z_border=args.z)
+                                             shared=root / "snapshot-okx-live-book-rsi25.json", z_border=args.z)
                         if journal.active():
                             delay = 2
                     else:
-                        signals = cached_snapshot(root / "snapshot-okx-book-rsi14.json", session, args.z)
+                        signals = cached_snapshot(root / "snapshot-okx-live-book-rsi25.json", session, args.z)
                         record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations)}
                 except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                         OSError, sqlite3.Error, requests.RequestException) as exc:
@@ -339,7 +339,7 @@ def main():
                 if latest_oscillators is None:
                     try:
                         latest_oscillators = asdict(cached_snapshot(
-                            root / "snapshot-okx-book-rsi14.json", session, args.z))
+                            root / "snapshot-okx-live-book-rsi25.json", session, args.z))
                     except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                             OSError, sqlite3.Error, requests.RequestException) as exc:
                         report["oscillator_error"] = str(exc)

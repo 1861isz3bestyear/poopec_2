@@ -33,6 +33,8 @@ class OscillatorTest(TestCase):
 
     def test_configurable_agreement_and_conflict_veto(self):
         now = datetime.now(UTC)
+        self.assertEqual(Signals(now, now, None, 70, None).side(now, 1), "Buy")
+        self.assertEqual(Signals(now, now, None, 30, None).side(now, 1), "Sell")
         self.assertEqual(Signals(now, now, None, 75, 30).side(now, 2), "Buy")
         self.assertEqual(Signals(now, now, 2, 50, None).side(now, 1), "Sell")
         self.assertIsNone(Signals(now, now, 2, 75, 30).side(now, 2))
