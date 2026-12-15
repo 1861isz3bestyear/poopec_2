@@ -42,6 +42,7 @@ class OrderSettings:
     allowed_side: str = "Both"
 
     ticker_count: int = 1
+    entry_gap_seconds: int = 300
 
     def allocation(self, client):
         balance = client.wallet_balance(self.execution_pair[-4:])
@@ -78,7 +79,11 @@ class OrderSettings:
             "Both",
         }:
             raise ValueError("Invalid reentry or position side setting")
+        gap = int(os.getenv("POOPEC_ENTRY_GAP_SECONDS", "300"))
+        if gap < 0:
+            raise ValueError("POOPEC_ENTRY_GAP_SECONDS must be nonnegative")
         return cls(
+            entry_gap_seconds=gap,
             *values,
             trailing_pct=trailing,
             allow_reentry=reentry == "true",
@@ -131,7 +136,8 @@ def execute(client, signals, settings, journal, info, rule=None):
     if signals.side(datetime.now(UTC), rule) != side:
         return None
     entry = PendingEntry(side=side, quantity=qty, stop=stop, target=target, link=link)
-    journal.record(candle, signals, symbol, entry)
+    if not journal.record(candle, signals, symbol, entry, settings.entry_gap_seconds):
+        return None
     try:
         return client.tunnel_market_order(entry, symbol=symbol)
     except OrderPermissionDenied:
@@ -147,6 +153,8 @@ def trade_cycle(client, settings, journal, session, rule=None, shared=None, z_bo
         return {"status": status}
     if not settings.allow_reentry and journal.entered():
         return {"status": "reentry disabled"}
+    if journal.cooling_down(settings.entry_gap_seconds):
+        return {"status": "entry cooldown"}
     signals = cached_snapshot(shared, session, z_border) if shared else snapshot(session, z_border)
     order_id = execute(client, signals, settings, journal, info, rule)
     return asdict(signals) | {
@@ -215,7 +223,7 @@ def open_journals(stack, root, client, settings):
     fingerprints = {}
     for pair, config in settings.items():
         fields = asdict(config)
-        del fields["ticker_count"]
+        del fields["ticker_count"], fields["entry_gap_seconds"]
         data = json.dumps([client.api_key, fields], sort_keys=True, default=str)
         fingerprints[pair] = hashlib.sha256(data.encode()).hexdigest()
 

@@ -6,6 +6,8 @@ Set `POOPEC_EXECUTION_PAIRS=DOGEUSDT` for the default configuration. To add a ti
 
 Each new entry targets **the current settlement wallet balance × 0.9 / configured ticker count**, rounded down to the contract quantity step. With one ticker this targets 90%. With two USDT tickers and a 1,000 USDT wallet, each targets 450 USDT. Idle tickers still count. USDC contracts read the USDC wallet and use the same total ticker count. Changing the list affects future entries only.
 
+New entry submissions across all configured tickers are spaced at least `POOPEC_ENTRY_GAP_SECONDS` apart (default 300 seconds). Both sides share one timer in SQLite. An attempted submission starts the timer even if its response is lost or rejected. Reconciliation and protective order updates continue during the interval. Set the value to 0 to disable the interval.
+
 ## Oscillators
 
 On each uncached evaluation the bot downloads Bitget’s 24 hourly BTC growth observations. It computes the reference 14-hour momentum, then standardizes the latest momentum against the 11 available consecutive readings using their population standard deviation. Flat momentum has z = 0. Set `POOPEC_Z` in live.env or pass `--z` (default 1.5). Values strictly above the border are long and strictly below its negative are short. Both boundaries are neutral.

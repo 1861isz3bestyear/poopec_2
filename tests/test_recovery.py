@@ -37,6 +37,18 @@ class LiveRecoveryTest(TestCase):
         with trading_journal(self.directory, "configuration") as journal:
             return trade_cycle(self.client, self.settings, journal, None)
 
+    def test_global_entry_gap_survives_restart_at_candle_boundary(self):
+        with patch("poopec_2.journal.time.time", return_value=299.5) as clock:
+            self.cycle()
+            with trading_journal(self.directory, "other configuration", "SOLUSDT") as journal:
+                clock.return_value = 599.499
+                result = trade_cycle(self.client, self.settings, journal, None)
+                self.assertEqual(result["status"], "entry cooldown")
+                self.assertFalse(journal.processed(self.signal.return_value.sample.isoformat()))
+                clock.return_value = 599.5
+                trade_cycle(self.client, self.settings, journal, None)
+            self.assertEqual(self.client.tunnel_market_order.call_count, 2)
+
     def test_doge_execution_uses_shared_btc_signal(self):
         self.settings = OrderSettings(Decimal(1), Decimal(2), capital_cap=Decimal(2000), execution_pair="DOGEUSDT")
         self.client.linear_perpetual.return_value["symbol"] = "DOGEUSDT"

@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from decimal import Decimal
@@ -35,6 +36,8 @@ class Journal:
                 ('skipped','pending','owned','closed')), PRIMARY KEY(pair,candle))""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_entry
                 ON decisions (pair) WHERE phase IN ('pending','owned')""")
+            db.execute("CREATE TABLE IF NOT EXISTS entry_clock "
+                       "(id INTEGER PRIMARY KEY CHECK(id=1), submitted REAL NOT NULL)")
             db.execute("INSERT OR IGNORE INTO config VALUES (?,?)", (pair, fingerprint))
             previous, = db.execute("SELECT fingerprint FROM config WHERE pair=?", (pair,)).fetchone()
             if previous != fingerprint:
@@ -56,8 +59,26 @@ class Journal:
             is not None
         )
 
-    def record(self, candle, signal, symbol, entry=None):
+    def last_submission(self):
+        row = self.db.execute("SELECT submitted FROM entry_clock WHERE id=1").fetchone()
+        if row:
+            return row[0]
+        # Older journals only recorded the five-minute window. Its end is
+        # the latest possible submission time for a valid signal.
+        return self.db.execute("SELECT unixepoch(MAX(candle)) + 300 FROM decisions "
+                               "WHERE intent IS NOT NULL AND phase != 'skipped'").fetchone()[0]
+
+    def cooling_down(self, seconds):
+        last = self.last_submission()
+        return bool(seconds and last is not None and time.time() < last + seconds)
+
+    def record(self, candle, signal, symbol, entry=None, gap_seconds=300):
         with self.db:
+            if entry is not None:
+                self.db.execute("BEGIN IMMEDIATE")
+                if self.cooling_down(gap_seconds):
+                    return False
+                self.db.execute("INSERT OR REPLACE INTO entry_clock VALUES (1, ?)", (time.time(),))
             self.db.execute(
                 "INSERT INTO decisions VALUES (?,?,?,?,?,?)",
                 (
@@ -68,6 +89,8 @@ class Journal:
                     "pending" if entry else "skipped",
                 ),
             )
+
+        return True
 
     def active(self):
         row = self.db.execute(
