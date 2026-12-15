@@ -14,3 +14,18 @@ jobs:
       - run: uv run --locked python -m unittest discover -s tests -v
       - run: uv run --locked poopec_2 --help
       - run: sh -n install.sh
+      - name: Verify the isolated Linux service
+        run: |
+          sh install.sh
+          sudo systemd-analyze verify /etc/systemd/system/poopec_2.service
+          sudo mkdir -p /run/systemd/system/poopec_2.service.d
+          sudo tee /run/systemd/system/poopec_2.service.d/test.conf >/dev/null <<'UNIT'
+          [Service]
+          Type=oneshot
+          Restart=no
+          ExecStart=
+          ExecStart=/opt/poopec_2/current/.venv/bin/python -c "from poopec_2.state import connect,state_root; import os; assert os.getuid() != 0; assert str(state_root()) == '/var/lib/poopec_2'; connect(state_root()).close()"
+          UNIT
+          sudo systemctl daemon-reload
+          sudo systemctl start poopec_2.service
+          sudo test -f /var/lib/poopec_2/poopec_2.sqlite3

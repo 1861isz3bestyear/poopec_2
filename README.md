@@ -14,34 +14,28 @@ Binance BTCUSDT spot supplies up to 1,000 closed five-minute candles for Wilder 
 
 The bot polls Binance BTCUSDT futures depth directly while observing or trading. Each snapshot uses up to 1,000 price levels per side and a symmetric band around the midpoint, capped at 3%. The bot averages the BTC quantity imbalance in five-minute bars and calculates Wilder RSI(25). Book RSI above 70 is long and below 30 is short. USDT entries accept either directional flow signal unless the two conflict. USDC entries also require matching price RSI.
 
-The bot keeps its own bars in `$XDG_STATE_HOME/poopec_2/book.sqlite` (default `~/.local/state/poopec_2/book.sqlite`). Run continuously to build history. On startup the bot downloads a recent public Binance BTCUSDT daily bookDepth archive when local history is insufficient. It seeds Wilder smoothing from five-minute means of the archived ±3% BTC depth and uses the first closed live bar for freshness. It skips the price-band and time discontinuity when calculating changes. If no usable archive is available, it needs 26 consecutive local bars. Restarts reuse available history. A book timestamp over ten minutes old cannot authorize an entry.
+The bot keeps its own bars in the same private SQLite database as its trade journals. Run continuously to build history. On startup the bot downloads a recent public Binance BTCUSDT daily bookDepth archive when local history is insufficient. It seeds Wilder smoothing from five-minute means of the archived ±3% BTC depth and uses the first closed live bar for freshness. It skips the price-band and time discontinuity when calculating changes. If no usable archive is available, it needs 26 consecutive local bars. Restarts reuse available history. A book timestamp over ten minutes old cannot authorize an entry.
 
 Run a single public observation with `uv run --locked poopec_2 observe --z 1.5`. Add `--loop` for repeated polling.
 
 ## Set up on the VPS
 
-Place this project in a permanent directory and run the following there with uv installed:
+On a systemd Linux VPS, run the installer as the deployment user with uv and sudo available. For upgrades from the earlier user service, use the same Linux login and stop any manually launched copies first. The installer disables that user's earlier unit, copies its private state on the first upgrade, and preserves existing credentials.
 
 ```sh
 sh install.sh
-vim ~/.config/poopec_2/live.env
+sudoedit /etc/poopec_2/live.env
 ```
 
-Set the live Unified Account API key and secret, the execution ticker list, and positive POOPEC_STOP_PCT and POOPEC_TARGET_PCT values below 100. A value of 1 represents 1%. The installer creates a separate service and keeps existing credentials on subsequent installs.
-
-Verify the resolved perpetual, wallet balance, and whether each selected symbol has an open position or orders with a read-only request:
+Set the Bybit API key and secret, tickers, and positive stop and target percentages below 100. Start trading explicitly:
 
 ```sh
-uv run --locked --env-file "$HOME/.config/poopec_2/live.env" poopec_2 account
+sudo systemctl enable --now poopec_2.service
+sudo journalctl -u poopec_2.service -f
 ```
 
-Start live order submission explicitly, then inspect logs:
+Systemd assigns the service a dedicated `poopec_2` identity. The runtime has a read-only application under `/opt/poopec_2`, a private temporary directory, and a private persistent state directory. Depth history, archive seeds, per-ticker decisions, and recovery records share **`/var/lib/poopec_2/poopec_2.sqlite3`**. Each ticker retains its own settings fingerprint and active-position constraint. On upgrade the bot imports its earlier journal and history files once. Standalone CLI runs use `~/.local/state/poopec_2` or the corresponding XDG state directory.
 
-```sh
-systemctl --user enable --now poopec_2.service
-journalctl --user -u poopec_2.service -f
-```
-
-Stop the worker with `systemctl --user stop poopec_2.service`. Existing exchange orders and positions remain on Bybit. Per-ticker journals live under ~/.local/state/poopec_2 (or under XDG_STATE_HOME). The original single-ticker journal continues in its existing location. Each journal is bound to the key, ticker and exit settings. Before switching those, reconcile pending entries and verify the old symbol is flat with no open orders. Stop the service and archive its state directory before restarting with a new configuration.
+For subsequent updates run `sh install.sh` and `sudo systemctl restart poopec_2.service`. Stop with `sudo systemctl stop poopec_2.service`. Existing exchange orders and positions remain on Bybit. Before changing accounts or exit settings, reconcile pending entries and verify the old symbol is flat with no open orders.
 
 Run offline tests with `uv run --locked python -m unittest discover -s tests`.

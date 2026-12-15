@@ -1,0 +1,29 @@
+[Unit]
+Description=poopec_2 Bybit trader
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+User=poopec_2
+StateDirectory=poopec_2
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/poopec_2
+EnvironmentFile=/etc/poopec_2/live.env
+ExecStart=/opt/poopec_2/current/.venv/bin/poopec_2 trade --loop
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

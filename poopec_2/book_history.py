@@ -1,12 +1,10 @@
 """Sample Binance futures depth and persist five-minute bars in bot-owned state."""
 
 import logging
-import os
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 from threading import Event, Thread
 
 from zipfile import BadZipFile
@@ -14,15 +12,11 @@ from zipfile import BadZipFile
 import requests
 
 from .book_archive import preload
+from .state import connect, state_root
 
 
 def database():
-    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "poopec_2"
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(root / "book.sqlite")
-    db.execute("CREATE TABLE IF NOT EXISTS bars (end INTEGER PRIMARY KEY, "
-               "total REAL NOT NULL, samples INTEGER NOT NULL, last_slot INTEGER NOT NULL)")
-    return db
+    return connect(state_root())
 
 
 def record_depth(session):

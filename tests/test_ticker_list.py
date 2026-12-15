@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -27,8 +28,10 @@ class TickerListTest(unittest.TestCase):
             configs = [call.args[1] for call in cycle.call_args_list]
             self.assertEqual([c.execution_pair for c in configs], ["DOGEUSDT", "SOLUSDT"])
             self.assertEqual([c.allocation(client) for c in configs], [450, 450])
-            for c in configs:
-                self.assertTrue((Path(state) / "poopec_2" / c.execution_pair / "trades.sqlite").exists())
+            root = Path(state) / "poopec_2"
+            self.assertEqual(list(root.rglob("*.sqlite*")), [root / "poopec_2.sqlite3"])
+            with sqlite3.connect(root / "poopec_2.sqlite3") as db:
+                self.assertEqual(set(db.execute("SELECT pair FROM config")), {("DOGEUSDT",), ("SOLUSDT",)})
             self.assertEqual(cycle.call_args_list[0].kwargs["shared"], cycle.call_args_list[1].kwargs["shared"])
 
     def test_reject_duplicate_or_empty_allocation_slots(self):

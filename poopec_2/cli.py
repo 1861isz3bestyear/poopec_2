@@ -18,7 +18,8 @@ import requests
 
 from .book_history import sampling
 from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
-from .journal import trading_journal
+from .journal import Journal, trading_journal
+from .state import connect, state_root
 from .protection import exits, positive, reconcile
 from .signals import ConfirmationRule, Signals, snapshot
 
@@ -211,30 +212,39 @@ def open_journals(stack, root, client, settings):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock = stack.enter_context((root / "portfolio.lock").open("a"))
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    legacy = root / "trades.sqlite"
-    legacy_key = None
-    if legacy.exists():
-        with closing(sqlite3.connect(legacy)) as db:
-            legacy_key, = db.execute("SELECT fingerprint FROM config").fetchone()
-    journals = {}
+    fingerprints = {}
     for pair, config in settings.items():
         fields = asdict(config)
-        # Order quantities are journaled before submission. Future allocation
-        # changes must not invalidate ownership of existing positions.
         del fields["ticker_count"]
         data = json.dumps([client.api_key, fields], sort_keys=True, default=str)
-        key = hashlib.sha256(data.encode()).hexdigest()
-        directory = root if key == legacy_key else root / pair
-        if directory == root:
-            legacy_key = None
-        journals[pair] = stack.enter_context(trading_journal(directory, key))
-    if legacy_key is not None:
-        raise ValueError("Existing single-ticker journal does not match configured account and tickers")
-    for path in root.glob("*/trades.sqlite"):
-        if path.parent.name not in settings:
-            with closing(sqlite3.connect(path)) as db:
-                if db.execute("SELECT 1 FROM decisions WHERE phase IN ('pending','owned') LIMIT 1").fetchone():
-                    raise ValueError(f"Restore {path.parent.name} to reconcile its active journal")
+        fingerprints[pair] = hashlib.sha256(data.encode()).hexdigest()
+
+    with closing(connect(root)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS imported_journals (path TEXT PRIMARY KEY)")
+        for path in [root / "trades.sqlite", *root.glob("*/trades.sqlite")]:
+            relative = str(path.relative_to(root))
+            if not path.exists() or db.execute(
+                "SELECT 1 FROM imported_journals WHERE path=?", (relative,)
+            ).fetchone():
+                continue
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as old:
+                key, = old.execute("SELECT fingerprint FROM config").fetchone()
+                pair = path.parent.name
+                if path.parent == root:
+                    pair = next((p for p, value in fingerprints.items() if value == key), None)
+                    if pair is None:
+                        raise ValueError("Existing single-ticker journal does not match configured account and tickers")
+                Journal(db, key, pair)
+                with db:
+                    db.executemany("INSERT INTO decisions VALUES (?,?,?,?,?,?)",
+                                   ((pair, *row) for row in old.execute(
+                                       "SELECT candle,signal,symbol,intent,phase FROM decisions")))
+                    db.execute("INSERT INTO imported_journals VALUES (?)", (relative,))
+        journals = {pair: stack.enter_context(trading_journal(root, key, pair))
+                    for pair, key in fingerprints.items()}
+        for pair, in db.execute("SELECT DISTINCT pair FROM decisions WHERE phase IN ('pending','owned')"):
+            if pair not in settings:
+                raise ValueError(f"Restore {pair} to reconcile its active journal")
     return journals
 
 
@@ -252,7 +262,7 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
     selected = [args.pair] if args.pair else pairs
-    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "poopec_2"
+    root = state_root()
     with ExitStack() as stack:
         session = stack.enter_context(requests.Session())
         if args.command in {"account", "trade"}:
