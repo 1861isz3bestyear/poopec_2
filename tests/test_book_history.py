@@ -31,7 +31,7 @@ class HistoricalBookTest(TestCase):
         self.assertEqual(book_reading(later)[1], 0.25)
         self.assertLess(book_reading(later)[2], 100)
         sample(8400, 3)
-        with self.assertRaisesRegex(ValueError, "26 recorded"):
+        with self.assertRaisesRegex(ValueError, "15 recorded"):
             book_reading(datetime.fromtimestamp(8700, UTC))
 
     def test_archive_preload_enables_first_closed_live_bar(self):
@@ -47,7 +47,7 @@ class HistoricalBookTest(TestCase):
         content = io.BytesIO()
         with ZipFile(content, "w") as archive:
             rows = ["timestamp,percentage,depth,notional"]
-            for i in range(26):
+            for i in range(15):
                 stamp = datetime.fromtimestamp(i*300, UTC).strftime("%Y-%m-%d %H:%M:%S")
                 rows.extend([f"{stamp},-3,{i+1},0", f"{stamp},3,1,0"])
             archive.writestr("BTCUSDT-bookDepth-1970-01-01.csv", "\n".join(rows))

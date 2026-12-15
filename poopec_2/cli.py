@@ -293,11 +293,11 @@ def main():
                     if args.command == "trade":
                         journal = journals[pair]
                         record = trade_cycle(client, settings[pair], journal, session,
-                                             shared=root / "snapshot-local-book-rsi.json", z_border=args.z)
+                                             shared=root / "snapshot-local-book-rsi14.json", z_border=args.z)
                         if journal.active():
                             delay = 2
                     else:
-                        signals = cached_snapshot(root / "snapshot-local-book-rsi.json", session, args.z)
+                        signals = cached_snapshot(root / "snapshot-local-book-rsi14.json", session, args.z)
                         record = asdict(signals) | {"side": signals.side(datetime.now(UTC), pair_rule(pair))}
                 except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                         OSError, sqlite3.Error, requests.RequestException) as exc:

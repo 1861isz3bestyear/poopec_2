@@ -9,6 +9,9 @@ from itertools import groupby
 from zipfile import ZipFile
 
 
+BOOK_RSI_PERIOD = 14
+
+
 def archive_bars(content, day):
     totals = defaultdict(list)
     with ZipFile(io.BytesIO(content)) as archive:
@@ -33,8 +36,8 @@ def archive_bars(content, day):
 def preload(session, now, db):
     cutoff = int(now.timestamp()) // 300 * 300
     count, = db.execute("SELECT COUNT(*) FROM bars WHERE end BETWEEN ? AND ?",
-                        (cutoff - 25*300, cutoff)).fetchone()
-    if count == 26:
+                        (cutoff - BOOK_RSI_PERIOD * 300, cutoff)).fetchone()
+    if count == BOOK_RSI_PERIOD + 1:
         return
     db.execute("CREATE TABLE IF NOT EXISTS archive_seed (end INTEGER PRIMARY KEY, mean REAL)")
     for days in (1, 2, 3):
@@ -52,7 +55,7 @@ def preload(session, now, db):
         start = len(bars) - 1
         while start > 0 and bars[start][0] - bars[start-1][0] == 300:
             start -= 1
-        if len(bars) - start >= 26:
+        if len(bars) - start >= BOOK_RSI_PERIOD + 1:
             with db:
                 db.execute("DELETE FROM archive_seed")
                 db.executemany("INSERT INTO archive_seed VALUES (?, ?)", bars[start:])

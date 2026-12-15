@@ -11,7 +11,7 @@ from zipfile import BadZipFile
 
 import requests
 
-from .book_archive import preload
+from .book_archive import BOOK_RSI_PERIOD, preload
 from .state import connect, state_root
 
 
@@ -112,18 +112,18 @@ def historical_rsi(means, seed=()):
         if previous is not None:
             delta = value - previous
             changes += 1
-            if changes <= 25:
+            if changes <= BOOK_RSI_PERIOD:
                 gain += max(delta, 0)
                 loss += max(-delta, 0)
-                if changes == 25:
-                    gain /= 25
-                    loss /= 25
+                if changes == BOOK_RSI_PERIOD:
+                    gain /= BOOK_RSI_PERIOD
+                    loss /= BOOK_RSI_PERIOD
             else:
-                gain = (24 * gain + max(delta, 0)) / 25
-                loss = (24 * loss + max(-delta, 0)) / 25
+                gain = ((BOOK_RSI_PERIOD - 1) * gain + max(delta, 0)) / BOOK_RSI_PERIOD
+                loss = ((BOOK_RSI_PERIOD - 1) * loss + max(-delta, 0)) / BOOK_RSI_PERIOD
         previous = value
-    if changes < 25:
-        raise ValueError("Book RSI needs 26 recorded five-minute bars")
+    if changes < BOOK_RSI_PERIOD:
+        raise ValueError(f"Book RSI needs {BOOK_RSI_PERIOD + 1} recorded five-minute bars")
     if loss <= 1e-12:
         return 100.0 if gain > 1e-12 else 50.0
     return 100 - 100 / (1 + gain / loss)
