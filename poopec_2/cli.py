@@ -96,7 +96,7 @@ class OrderSettings:
         )
 
 
-def execute(client, signals, settings, journal, info, min_confirmations=3):
+def execute(client, signals, settings, journal, info, min_confirmations=2):
     candle = signals.sample.isoformat()
     symbol = info["symbol"]
     if journal.processed(candle):
@@ -145,7 +145,7 @@ def execute(client, signals, settings, journal, info, min_confirmations=3):
         raise
 
 
-def trade_cycle(client, settings, journal, session, min_confirmations=3, shared=None, z_border=1.5):
+def trade_cycle(client, settings, journal, session, min_confirmations=2, shared=None, z_border=1.5):
     info = client.linear_perpetual(settings.execution_pair)
     status = reconcile(client, journal, settings, info)
     if status:
@@ -258,8 +258,8 @@ def main():
     parser.add_argument("--pair", type=str.upper, help="evaluate one ticker")
     parser.add_argument("--z", type=float, default=os.getenv("POOPEC_Z", "1.5"), help="positive margin-loan z-score border")
     parser.add_argument("--min-confirmations", type=int, choices=(1, 2, 3),
-                        default=os.getenv("POOPEC_MIN_CONFIRMATIONS", "3"),
-                        help="minimum agreeing BTC oscillators (default 3)")
+                        default=os.getenv("POOPEC_MIN_CONFIRMATIONS", "2"),
+                        help="minimum agreeing BTC oscillators (default 2)")
     args = parser.parse_args()
     if args.min_confirmations not in (1, 2, 3):
         parser.error("POOPEC_MIN_CONFIRMATIONS must be 1, 2 or 3")

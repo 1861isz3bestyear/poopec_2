@@ -35,13 +35,13 @@ class OscillatorTest(TestCase):
         now = datetime.now(UTC)
         self.assertEqual(Signals(now, now, None, 70, None).side(now, 1), "Buy")
         self.assertEqual(Signals(now, now, None, 30, None).side(now, 1), "Sell")
-        self.assertEqual(Signals(now, now, None, 75, 30).side(now, 2), "Buy")
+        self.assertIsNone(Signals(now, now, None, 75, 30).side(now, 2))
         self.assertEqual(Signals(now, now, 2, 50, None).side(now, 1), "Sell")
         self.assertIsNone(Signals(now, now, 2, 75, 30).side(now, 2))
 
     def test_strict_custom_border(self):
         now = datetime.now(UTC)
-        for z, side in ((-2.01, "Buy"), (-2, None), (2, None), (2.01, "Sell")):
+        for z, side in ((-2.01, "Buy"), (-2, "Buy"), (2, "Sell"), (2.01, "Sell")):
             signal = Signals(now, now, z, 25 if z > 0 else 75, 70 if z > 0 else 30, 2)
             self.assertEqual(signal.side(now), side)
 
@@ -202,7 +202,7 @@ class OscillatorTest(TestCase):
         scenarios = (
             (-2, 75, 30, "Buy"), (2, 25, 70, "Sell"),
             (None, 75, 30, None), (2, 75, None, None),
-            (0, 25, 70, None), (2, 50, 30, None), (2, 75, 50, None),
+            (0, 25, 70, "Sell"), (2, 50, 30, None), (2, 75, 50, None),
             (2, 75, 30, None), (2, 25, 30, None), (2, 75, 70, None),
         )
         with patch("poopec_2.cli.snapshot") as collect:

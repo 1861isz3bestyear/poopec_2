@@ -21,10 +21,14 @@ class Signals:
     z_border: float = 1.5
     book_imbalance: float | None = None
 
-    def side(self, now: datetime, min_confirmations: int = 3) -> str | None:
+    def side(self, now: datetime, min_confirmations: int = 2) -> str | None:
         if not (self.sample <= now < self.sample + timedelta(minutes=5)):
             return None
         if not timedelta() <= now - self.book_time <= timedelta(seconds=600):
+            return None
+        if min_confirmations == 2 and any(
+            value is None or not isfinite(value) for value in (self.book_rsi, self.loan_z, self.rsi)
+        ):
             return None
         book = _direction(self.book_rsi)
         loan = 0 if self.loan_z is None else int(self.loan_z < -self.z_border) - int(self.loan_z > self.z_border)
