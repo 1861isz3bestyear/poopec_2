@@ -4,7 +4,6 @@ from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from poopec_2.bitget import Growth
 from poopec_2.cli import OrderSettings, execute
 from poopec_2.client import BybitLiveClient
 from poopec_2.journal import Journal
@@ -12,41 +11,41 @@ from poopec_2.signals import Signals, snapshot
 
 
 class OscillatorTest(TestCase):
-    def test_public_inputs_and_missing_hour(self):
+    def test_public_inputs_and_missing_five_minute_ratio(self):
         now = datetime.now(UTC)
-        hour = now.replace(minute=0, second=0, microsecond=0)
         sample = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
 
         session = Mock()
-        points = tuple(Growth(timestamp=hour - timedelta(hours=23-i),
-                              growth=1 if i == 23 else -1) for i in range(24))
+        points = [[str(int(sample.timestamp()*1000) - 300000*i), "1" if i == 0 else "2"]
+                  for i in range(25)]
+        payload = {"code": "0", "data": points}
+        session.get.return_value.json.return_value = payload
         bars = [(int(sample.timestamp()*1000) - 300000*i, i) for i in reversed(range(1, 21))]
-        with (patch("poopec_2.signals.fetch_growth", return_value=points) as growth,
-              patch("poopec_2.signals.candles", return_value=bars),
+        with (patch("poopec_2.signals.candles", return_value=bars),
               patch("poopec_2.signals.book_reading", return_value=(sample, 0.5, 80))):
             signals = snapshot(session)
-            self.assertAlmostEqual(signals.loan_z, 10**0.5)
+            self.assertAlmostEqual(signals.loan_z, -(24**0.5))
             self.assertEqual(signals.rsi, 0)
             self.assertAlmostEqual(signals.book_imbalance, 0.5)
             self.assertEqual(signals.side(now), "Buy")
-            growth.return_value = points[:7] + points[8:]
+            payload["data"] = points[:7] + points[8:]
             self.assertIsNone(snapshot(session).loan_z)
 
     def test_configurable_agreement_and_conflict_veto(self):
         now = datetime.now(UTC)
         self.assertEqual(Signals(now, now, None, 75, 30).side(now, 2), "Buy")
-        self.assertEqual(Signals(now, now, -2, 50, None).side(now, 1), "Sell")
-        self.assertIsNone(Signals(now, now, -2, 75, 30).side(now, 2))
+        self.assertEqual(Signals(now, now, 2, 50, None).side(now, 1), "Sell")
+        self.assertIsNone(Signals(now, now, 2, 75, 30).side(now, 2))
 
     def test_strict_custom_border(self):
         now = datetime.now(UTC)
-        for z, side in ((-2.01, "Sell"), (-2, None), (2, None), (2.01, "Buy")):
-            signal = Signals(now, now, z, 25 if z < 0 else 75, 70 if z < 0 else 30, 2)
+        for z, side in ((-2.01, "Buy"), (-2, None), (2, None), (2.01, "Sell")):
+            signal = Signals(now, now, z, 25 if z > 0 else 75, 70 if z > 0 else 30, 2)
             self.assertEqual(signal.side(now), side)
 
     def test_protected_sell_and_duplicate(self):
         now = datetime.now(UTC)
-        signals = Signals(now, now, -2, 25, 70)
+        signals = Signals(now, now, 2, 25, 70)
         client = Mock()
         client.position.return_value = None
         client.has_open_orders.return_value = False
@@ -132,7 +131,7 @@ class OscillatorTest(TestCase):
         for age, expected in ((600, "Buy"), (600.001, None), (-0.001, None)):
             with self.subTest(age=age):
                 book_time = now - timedelta(seconds=age)
-                signals = Signals(now, book_time, 2, 75, 30)
+                signals = Signals(now, book_time, -2, 75, 30)
                 self.assertEqual(signals.side(now), expected)
 
     def test_total_settlement_wallet_includes_committed_funds(self):
@@ -199,10 +198,10 @@ class OscillatorTest(TestCase):
             "lotSizeFilter": {"minOrderQty": "1", "qtyStep": "1"},
         }
         scenarios = (
-            (2, 75, 30, "Buy"), (-2, 25, 70, "Sell"),
+            (-2, 75, 30, "Buy"), (2, 25, 70, "Sell"),
             (None, 75, 30, None), (2, 75, None, None),
             (0, 25, 70, None), (2, 50, 30, None), (2, 75, 50, None),
-            (-2, 75, 30, None), (2, 25, 30, None), (2, 75, 70, None),
+            (2, 75, 30, None), (2, 25, 30, None), (2, 75, 70, None),
         )
         with patch("poopec_2.cli.snapshot") as collect:
             for loan, book, rsi, expected in scenarios:

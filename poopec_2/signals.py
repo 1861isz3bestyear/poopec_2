@@ -3,13 +3,12 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
-from statistics import mean, pstdev
+from statistics import fmean, pstdev
 
 import requests
 
 from .book_history import book_reading
 
-from .bitget import fetch_growth, growth_momentum
 from .rsi import candles, readings, STEP
 
 @dataclass(frozen=True)
@@ -28,7 +27,7 @@ class Signals:
         if not timedelta() <= now - self.book_time <= timedelta(seconds=600):
             return None
         book = _direction(self.book_rsi)
-        loan = 0 if self.loan_z is None else int(self.loan_z > self.z_border) - int(self.loan_z < -self.z_border)
+        loan = 0 if self.loan_z is None else int(self.loan_z < -self.z_border) - int(self.loan_z > self.z_border)
         confirmation = 0 if self.rsi is None else int(self.rsi < 40) - int(self.rsi > 60)
         votes = (book, loan, confirmation)
         if -1 not in votes and votes.count(1) >= min_confirmations:
@@ -45,15 +44,27 @@ def _direction(rate: float | None) -> int:
 
 
 
-def loan_score(points, now):
-    if not points or not timedelta() <= now - points[-1].timestamp < timedelta(hours=2):
+def loan_score(session, now):
+    response = session.get("https://www.okx.com/api/v5/rubik/stat/margin/loan-ratio",
+                           params={"ccy": "BTC", "period": "5m"}, timeout=12)
+    response.raise_for_status()
+    payload = response.json()
+    if payload["code"] != "0":
         return None
-    # 24 hourly growth points produce 11 consecutive 14-hour momentum values.
-    rates = growth_momentum(points, period="24h")[-11:]
-    if len(rates) != 11 or None in rates:
+    points = {}
+    for timestamp, value in payload["data"]:
+        ratio = float(value)
+        if not isfinite(ratio) or ratio < 0:
+            return None
+        points[int(timestamp)] = ratio
+    stamps = sorted(points)[-25:]
+    if len(stamps) < 25 or any(b - a != STEP for a, b in zip(stamps, stamps[1:])):
         return None
-    deviation = pstdev(rates)
-    return (rates[-1] - mean(rates)) / deviation if deviation else 0.0
+    if not 0 <= now.timestamp() * 1000 - stamps[-1] < 2 * STEP:
+        return None
+    ratios = [points[t] for t in stamps]
+    deviation = pstdev(ratios)
+    return (ratios[-1] - fmean(ratios)) / deviation if deviation else None
 
 
 def snapshot(session: requests.Session, z_border=1.5) -> Signals:
@@ -62,8 +73,8 @@ def snapshot(session: requests.Session, z_border=1.5) -> Signals:
     now = datetime.now(UTC)
     sample = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
     try:
-        loan = loan_score(fetch_growth("BTC", period="24h"), now)
-    except (requests.RequestException, ValueError, TypeError, OverflowError, OSError):
+        loan = loan_score(session, now)
+    except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError, OSError):
         loan = None
     rsi = None
     try:
