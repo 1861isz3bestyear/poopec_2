@@ -286,8 +286,7 @@ def main():
         if args.command == "trade":
             settings = {p: OrderSettings.load(p, len(pairs)) for p in pairs}
             journals = open_journals(stack, root, client, settings)
-            for pair in selected:
-                client.linear_perpetual(pair)
+            symbols = {pair: client.linear_perpetual(pair)["symbol"] for pair in selected}
         else:
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
         stack.enter_context(sampling(args.loop))
@@ -336,7 +335,34 @@ def main():
                 ticker_statuses[pair] = ticker
                 due[pair] = time.monotonic() + delay
             if status_changed or time.monotonic() >= next_report:
-                report = {"oscillators": latest_oscillators, "tickers": ticker_statuses}
+                report = {}
+                if latest_oscillators is None:
+                    try:
+                        latest_oscillators = asdict(cached_snapshot(
+                            root / "snapshot-okx-book-rsi14.json", session, args.z))
+                    except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
+                            OSError, sqlite3.Error, requests.RequestException) as exc:
+                        report["oscillator_error"] = str(exc)
+                values = latest_oscillators or {}
+                report["oscillators"] = {
+                    "sample": values.get("sample"),
+                    "margin_loan_z": values.get("loan_z"),
+                    "bid_ask_limit_order_imbalance": values.get("book_imbalance"),
+                    "bid_ask_imbalance_rsi": values.get("book_rsi"),
+                    "book_time": values.get("book_time"),
+                    "spot_price_rsi": values.get("rsi"),
+                }
+                report["tickers"] = ticker_statuses
+                if args.command == "trade":
+                    open_symbols = set()
+                    try:
+                        for settlement in sorted({pair[-4:] for pair in selected}):
+                            open_symbols.update(client.open_order_symbols(settlement))
+                        report["tickers_with_open_orders"] = [
+                            pair for pair in selected if symbols[pair] in open_symbols]
+                    except (RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
+                        report["tickers_with_open_orders"] = None
+                        report["open_orders_error"] = str(exc)
                 print(json.dumps(report, default=str), flush=True)
                 latest_oscillators = None
                 next_report = time.monotonic() + 30

@@ -31,10 +31,14 @@ class TickerListTest(unittest.TestCase):
         ) as cycle, patch("poopec_2.cli.BybitLiveClient") as factory, patch("poopec_2.cli.sampling"), redirect_stdout(StringIO()) as output:
             client = factory.return_value
             client.wallet_balance.return_value = Decimal(1000)
+            client.linear_perpetual.side_effect = lambda pair: {"symbol": pair}
+            client.open_order_symbols.return_value = {"ETHUSDT", "UNLISTEDUSDT"}
             main()
             report = json.loads(output.getvalue())
-            self.assertEqual(output.getvalue().count('"book_rsi"'), 1)
-            self.assertEqual(report["oscillators"]["book_rsi"], 50)
+            self.assertEqual(output.getvalue().count('"bid_ask_imbalance_rsi"'), 1)
+            self.assertEqual(report["oscillators"]["bid_ask_imbalance_rsi"], 50)
+            self.assertEqual(report["tickers_with_open_orders"], ["ETHUSDT"])
+            client.open_order_symbols.assert_called_once_with("USDT")
             self.assertEqual(report["tickers"], {
                 "BTCUSDT": {"status": "waiting for signal"}, "ETHUSDT": records[1],
                 "DOGEUSDT": records[2], "SOLUSDT": {"status": "order submitted",

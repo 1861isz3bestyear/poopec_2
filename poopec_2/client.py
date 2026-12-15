@@ -347,6 +347,16 @@ class BybitLiveClient:
                 return rows[0]
         return None
 
+    def open_order_symbols(self, settlement: str) -> set[str]:
+        params = {"category": "linear", "settleCoin": settlement, "openOnly": 0, "limit": 50}
+        symbols = set()
+        while True:
+            result = self._request("GET", "/v5/order/realtime", params)
+            symbols.update(string(row["symbol"]) for row in response_rows(result["list"]))
+            if not result.get("nextPageCursor"):
+                return symbols
+            params["cursor"] = string(result["nextPageCursor"])
+
     def has_open_orders(self, symbol: str) -> bool:
         """Check for active orders or additional result pages.
 
