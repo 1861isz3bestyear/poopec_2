@@ -24,7 +24,8 @@ from .protection import exits, positive, reconcile
 from .signals import ConfirmationRule, Signals, snapshot
 
 
-DEFAULT_PAIR = "DOGEUSDT"
+DEFAULT_PAIRS = "BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT"
+DEFAULT_PAIR = DEFAULT_PAIRS.split(",")[0]
 
 
 @dataclass(frozen=True)
@@ -205,7 +206,7 @@ def validate_pair(pair):
 
 def configured_pairs(override):
     listed = os.getenv("POOPEC_EXECUTION_PAIRS")
-    raw = listed if listed is not None else (override or os.getenv("POOPEC_EXECUTION_PAIR", DEFAULT_PAIR))
+    raw = listed if listed is not None else (override or os.getenv("POOPEC_EXECUTION_PAIR", DEFAULT_PAIRS))
     pairs = [value.strip().upper() for value in raw.split(",")]
     for pair in pairs:
         validate_pair(pair)
