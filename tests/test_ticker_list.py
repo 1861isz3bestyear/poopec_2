@@ -20,7 +20,7 @@ class TickerListTest(unittest.TestCase):
             "XDG_STATE_HOME": state,
         }), patch.object(sys, "argv", ["poopec_2", "trade"]), patch(
             "poopec_2.cli.trade_cycle", return_value={}
-        ) as cycle, patch("poopec_2.cli.BybitLiveClient") as factory, redirect_stdout(StringIO()):
+        ) as cycle, patch("poopec_2.cli.BybitLiveClient") as factory, patch("poopec_2.cli.sampling"), redirect_stdout(StringIO()):
             client = factory.return_value
             client.wallet_balance.return_value = Decimal(1000)
             main()

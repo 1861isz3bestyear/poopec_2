@@ -9,7 +9,11 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Event, Thread
 
+from zipfile import BadZipFile
+
 import requests
+
+from .book_archive import preload
 
 
 def database():
@@ -51,6 +55,12 @@ def sampling(loop):
 
     def collect():
         with requests.Session() as session:
+            try:
+                with closing(database()) as db:
+                    preload(session, datetime.now(UTC), db)
+            except (BadZipFile, requests.RequestException, OSError, sqlite3.Error,
+                    KeyError, TypeError, ValueError) as exc:
+                logging.warning("Book history preload failed: %s", exc)
             while not stop.is_set():
                 try:
                     record_depth(session)
@@ -80,16 +90,29 @@ def book_reading(as_of):
         if history and history[-1][0] - end != 300:
             break
         history.append((end, value))
-    score = historical_rsi(value for _, value in reversed(history))
+    values = [value for _, value in reversed(history)]
+    seed = []
+    if 0 < len(history) < 1000:
+        with closing(database()) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='archive_seed'").fetchone():
+                seed = [row[0] for row in db.execute(
+                    "SELECT mean FROM archive_seed WHERE end BETWEEN ? AND ? ORDER BY end",
+                    (history[-1][0] - 4*86400, history[-1][0] - 300))]
+    score = historical_rsi(values, seed)
     end, value = history[0]
     return datetime.fromtimestamp(end, UTC), value, score
 
 
-def historical_rsi(means):
+def historical_rsi(means, seed=()):
     previous = None
     gain = loss = 0.0
     changes = 0
-    for value in means:
+    # Carry smoothed gains and losses across the archive/live boundary, but
+    # never count the difference between the two feeds as a market move.
+    for value in [*seed, None, *means]:
+        if value is None:
+            previous = None
+            continue
         if not -1 <= value <= 1:
             raise ValueError("Invalid historical book imbalance")
         if previous is not None:

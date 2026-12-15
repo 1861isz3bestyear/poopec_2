@@ -14,7 +14,7 @@ Binance BTCUSDT spot supplies up to 1,000 closed five-minute candles for Wilder 
 
 The bot polls Binance BTCUSDT futures depth directly while observing or trading. Each snapshot uses up to 1,000 price levels per side and a symmetric band around the midpoint, capped at 3%. The bot averages the BTC quantity imbalance in five-minute bars and calculates Wilder RSI(25). Book RSI above 70 is long and below 30 is short. USDT entries accept either directional flow signal unless the two conflict. USDC entries also require matching price RSI.
 
-The bot keeps its own bars in `$XDG_STATE_HOME/poopec_2/book.sqlite` (default `~/.local/state/poopec_2/book.sqlite`). Run continuously to build history. A fresh install or a gap of one or more missing bars requires 26 consecutive closed bars before new entries. Restarts reuse available history. A book timestamp over ten minutes old cannot authorize an entry.
+The bot keeps its own bars in `$XDG_STATE_HOME/poopec_2/book.sqlite` (default `~/.local/state/poopec_2/book.sqlite`). Run continuously to build history. On startup the bot downloads a recent public Binance BTCUSDT daily bookDepth archive when local history is insufficient. It seeds Wilder smoothing from five-minute means of the archived ±3% BTC depth and uses the first closed live bar for freshness. It skips the price-band and time discontinuity when calculating changes. If no usable archive is available, it needs 26 consecutive local bars. Restarts reuse available history. A book timestamp over ten minutes old cannot authorize an entry.
 
 Run a single public observation with `uv run --locked poopec_2 observe --z 1.5`. Add `--loop` for repeated polling.
 
