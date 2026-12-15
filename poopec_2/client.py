@@ -1,5 +1,5 @@
 # Copyright 2026 anchored-vwam-backtest contributors
-"""Implementation of Bybit mainnet bot client."""
+"""Implementation of Bybit Demo Trading bot client."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener
 
 from poopec_2.validation import json_object, object_list, object_mapping, string
+
+BYBIT_DEMO_URL = "https://api-demo.bybit.com"
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -83,7 +85,7 @@ class PendingEntry:
 
 
 class BybitLiveError(RuntimeError):
-    """A credential-safe Bybit mainnet API error."""
+    """A credential-safe Bybit Demo Trading API error."""
 
 
 class OrderPermissionDenied(BybitLiveError):
@@ -92,14 +94,14 @@ class OrderPermissionDenied(BybitLiveError):
 
 @dataclass
 class BybitLiveClient:
-    """Represent Bybit mainnet client."""
+    """Represent Bybit Demo Trading client."""
 
     api_key: str
     api_secret: str
-    base_url: str = "https://api.bybit.com"
+    base_url: str = BYBIT_DEMO_URL
     timeout: float = 20.0
     recv_window: str = "5000"
-    environment_name: str = "Bybit mainnet"
+    environment_name: str = "Bybit Demo Trading"
     user_agent: str = "poopec_2/1.0"
 
     def _request(
@@ -175,7 +177,7 @@ class BybitLiveClient:
         return object_mapping(payload.get("result", {}))
 
     def linear_perpetual(self, pair: str) -> dict[str, object]:
-        """Resolve the active contract using Bybit mainnet instrument metadata."""
+        """Resolve the active contract using Bybit Demo Trading instrument metadata."""
         base, quote = pair[:-4], pair[-4:]
         params = {"category": "linear", "baseCoin": base, "limit": "1000"}
         matches = []

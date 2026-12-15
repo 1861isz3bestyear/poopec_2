@@ -1,6 +1,6 @@
 # poopec_2
 
-Bybit mainnet trader based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. All three oscillators use BTCUSDT data. By default every entry requires all three BTC oscillators to agree in the same evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
+Bybit Demo Trading bot based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. All three oscillators use BTCUSDT data. By default every entry requires all three BTC oscillators to agree in the same evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
 
 The default Bybit USDT perpetuals are `BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT`, evaluated in that order. All five use the same BTC signal inputs. With the default list, each entry targets 18% of the current USDT wallet balance. To add a ticker later, append its symbol to the comma-separated list and restart the service. Existing single-pair configurations using `POOPEC_EXECUTION_PAIR` still work. The plural setting takes precedence.
 
@@ -29,7 +29,7 @@ sh install.sh
 sudoedit /etc/poopec_2/live.env
 ```
 
-Set the Bybit API key and secret, tickers, and positive stop and target percentages below 100. Start trading explicitly:
+Create an API key in Bybit Demo Trading. Set its key and secret, the tickers, and positive stop and target percentages below 100. The service sends Bybit REST requests to `https://api-demo.bybit.com`. Start demo trading with:
 
 ```sh
 sudo systemctl enable --now poopec_2.service

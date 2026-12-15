@@ -8,6 +8,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from .client import BYBIT_DEMO_URL
+
 STEP = 300_000
 
 
@@ -15,7 +17,7 @@ def candles(source):
     cutoff = int(time.time() * 1000) // STEP * STEP
     params = dict(symbol="BTCUSDT", limit=1000)
     if source == "bybit":
-        url = "https://api.bybit.com/v5/market/kline"
+        url = f"{BYBIT_DEMO_URL}/v5/market/kline"
         params.update(category="spot", interval="5", end=cutoff - 1)
     else:
         url = "https://api.binance.com/api/v3/klines"

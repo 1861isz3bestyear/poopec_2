@@ -62,9 +62,10 @@ class LiveRecoveryTest(TestCase):
         client = BybitLiveClient("test", "test")
         self.client.tunnel_market_order.side_effect = client.tunnel_market_order
         response = {"retCode": 10005, "retMsg": "Permission denied"}
-        with patch("poopec_2.client.open_http"), patch("poopec_2.client._decode_response", return_value=response):
+        with patch("poopec_2.client.open_http") as transport, patch("poopec_2.client._decode_response", return_value=response):
             with self.assertRaisesRegex(OrderPermissionDenied, "10005"):
                 self.cycle()
+            self.assertEqual(transport.call_args.args[0].full_url, "https://api-demo.bybit.com/v5/order/create")
         with trading_journal(self.directory, "configuration") as journal:
             self.assertIsNone(journal.active())
             self.assertFalse(journal.entered())
