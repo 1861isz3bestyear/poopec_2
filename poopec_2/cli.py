@@ -292,7 +292,11 @@ def main():
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
         stack.enter_context(sampling(args.loop))
         due = dict.fromkeys(selected, 0.0)
+        ticker_statuses = {}
+        latest_oscillators = None
+        next_report = 0.0
         while True:
+            status_changed = False
             for pair in selected:
                 if time.monotonic() < due[pair]:
                     continue
@@ -314,8 +318,28 @@ def main():
                         raise
                     record = {"status": "paused", "reason": str(exc)}
                     delay = 2 if args.command == "trade" else 30
-                print(json.dumps(record | {"pair": pair}, default=str), flush=True)
+                if "sample" in record:
+                    latest_oscillators = {key: record[key] for key in Signals.__dataclass_fields__}
+                    side = record["side"]
+                    if record.get("order_id"):
+                        ticker = {"status": "order submitted", "side": side, "order_id": record["order_id"]}
+                    elif side is None:
+                        ticker = {"status": "waiting for signal"}
+                    elif args.command == "observe":
+                        ticker = {"status": "signal", "side": side}
+                    else:
+                        ticker = {"status": "entry skipped", "side": side}
+                else:
+                    ticker = record
+                if ticker_statuses.get(pair) != ticker:
+                    status_changed = True
+                ticker_statuses[pair] = ticker
                 due[pair] = time.monotonic() + delay
+            if status_changed or time.monotonic() >= next_report:
+                report = {"oscillators": latest_oscillators, "tickers": ticker_statuses}
+                print(json.dumps(report, default=str), flush=True)
+                latest_oscillators = None
+                next_report = time.monotonic() + 30
             if not args.loop:
                 return
             time.sleep(max(0, min(due.values()) - time.monotonic()))

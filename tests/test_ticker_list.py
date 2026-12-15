@@ -1,29 +1,45 @@
+import json
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import UTC, datetime
+from dataclasses import asdict
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from poopec_2.cli import configured_pairs, main
+from poopec_2.signals import Signals
 
 
 class TickerListTest(unittest.TestCase):
     def test_service_evaluates_each_pair_with_its_wallet_share(self):
+        now = datetime.now(UTC)
+        neutral = asdict(Signals(now, now, 0, 50, 50)) | {"side": None, "order_id": None}
+        records = [neutral, {"status": "entry cooldown"}, {"status": "paused", "reason": "timeout"},
+                   neutral | {"side": "Buy", "order_id": "demo-order"}, neutral]
         with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {
             "BYBIT_API_KEY": "test", "BYBIT_API_SECRET": "test",
             "POOPEC_STOP_PCT": "1", "POOPEC_TARGET_PCT": "2",
             "XDG_STATE_HOME": state,
         }, clear=True), patch.object(sys, "argv", ["poopec_2", "trade"]), patch(
-            "poopec_2.cli.trade_cycle", return_value={}
-        ) as cycle, patch("poopec_2.cli.BybitLiveClient") as factory, patch("poopec_2.cli.sampling"), redirect_stdout(StringIO()):
+            "poopec_2.cli.trade_cycle", side_effect=records
+        ) as cycle, patch("poopec_2.cli.BybitLiveClient") as factory, patch("poopec_2.cli.sampling"), redirect_stdout(StringIO()) as output:
             client = factory.return_value
             client.wallet_balance.return_value = Decimal(1000)
             main()
+            report = json.loads(output.getvalue())
+            self.assertEqual(output.getvalue().count('"book_rsi"'), 1)
+            self.assertEqual(report["oscillators"]["book_rsi"], 50)
+            self.assertEqual(report["tickers"], {
+                "BTCUSDT": {"status": "waiting for signal"}, "ETHUSDT": records[1],
+                "DOGEUSDT": records[2], "SOLUSDT": {"status": "order submitted",
+                "side": "Buy", "order_id": "demo-order"}, "XRPUSDT": {"status": "waiting for signal"},
+            })
             configs = [call.args[1] for call in cycle.call_args_list]
             expected = ["BTCUSDT", "ETHUSDT", "DOGEUSDT", "SOLUSDT", "XRPUSDT"]
             self.assertEqual([c.execution_pair for c in configs], expected)
