@@ -12,9 +12,9 @@ On each uncached evaluation the bot downloads Bitget’s 24 hourly BTC growth ob
 
 Binance BTCUSDT spot supplies up to 1,000 closed five-minute candles for Wilder RSI(14). RSI below 40 confirms long and above 60 confirms short. A gap resets RSI. Stale or incomplete histories yield null for the affected signal.
 
-The limit-order oscillator reads the Binance BTCUSDT futures feed recorded by `koopec_hands`. It uses that feed’s five-minute mean of sampled BTC quantity imbalance and Wilder RSI(25). Book RSI above 70 is long, below 30 is short, and both boundaries are neutral. USDT entries accept either directional flow signal unless the two conflict. USDC entries also require matching price RSI.
+The bot polls Binance BTCUSDT futures depth directly while observing or trading. Each snapshot uses up to 1,000 price levels per side and a symmetric band around the midpoint, capped at 3%. The bot averages the BTC quantity imbalance in five-minute bars and calculates Wilder RSI(25). Book RSI above 70 is long and below 30 is short. USDT entries accept either directional flow signal unless the two conflict. USDC entries also require matching price RSI.
 
-Set `POOPEC_BOOK_DB` to the readable SQLite database of a running koopec_hands collector (default `/var/lib/koopec/oscillators.sqlite`). On first evaluation the bot uses the latest closed bar’s stored RSI. If the collector restarted and its RSI is missing, the bot calculates it immediately from recorded means, then follows newly closed bars on each poll. A fresh database needs an existing history of at least 26 valid bars or a stored RSI. A book timestamp over ten minutes old cannot authorize an entry.
+The bot keeps its own bars in `$XDG_STATE_HOME/poopec_2/book.sqlite` (default `~/.local/state/poopec_2/book.sqlite`). Run continuously to build history. A fresh install or a gap of one or more missing bars requires 26 consecutive closed bars before new entries. Restarts reuse available history. A book timestamp over ten minutes old cannot authorize an entry.
 
 Run a single public observation with `uv run --locked poopec_2 observe --z 1.5`. Add `--loop` for repeated polling.
 

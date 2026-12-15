@@ -16,6 +16,7 @@ from pathlib import Path
 
 import requests
 
+from .book_history import sampling
 from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
 from .journal import trading_journal
 from .protection import exits, positive, reconcile
@@ -271,6 +272,7 @@ def main():
                 client.linear_perpetual(pair)
         else:
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stack.enter_context(sampling(args.loop))
         due = dict.fromkeys(selected, 0.0)
         while True:
             for pair in selected:
@@ -281,11 +283,11 @@ def main():
                     if args.command == "trade":
                         journal = journals[pair]
                         record = trade_cycle(client, settings[pair], journal, session,
-                                             shared=root / "snapshot-book-rsi.json", z_border=args.z)
+                                             shared=root / "snapshot-local-book-rsi.json", z_border=args.z)
                         if journal.active():
                             delay = 2
                     else:
-                        signals = cached_snapshot(root / "snapshot-book-rsi.json", session, args.z)
+                        signals = cached_snapshot(root / "snapshot-local-book-rsi.json", session, args.z)
                         record = asdict(signals) | {"side": signals.side(datetime.now(UTC), pair_rule(pair))}
                 except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                         OSError, sqlite3.Error, requests.RequestException) as exc:

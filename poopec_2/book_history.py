@@ -1,34 +1,88 @@
-"""Consume closed Binance futures imbalance bars recorded by koopec_hands."""
+"""Sample Binance futures depth and persist five-minute bars in bot-owned state."""
 
+import logging
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
+from threading import Event, Thread
+
+import requests
+
+
+def database():
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "poopec_2"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    db = sqlite3.connect(root / "book.sqlite")
+    db.execute("CREATE TABLE IF NOT EXISTS bars (end INTEGER PRIMARY KEY, "
+               "total REAL NOT NULL, samples INTEGER NOT NULL, last_slot INTEGER NOT NULL)")
+    return db
+
+
+def record_depth(session):
+    response = session.get("https://fapi.binance.com/fapi/v1/depth",
+                           params={"symbol": "BTCUSDT", "limit": 1000}, timeout=10)
+    response.raise_for_status()
+    depth = response.json()
+    bids, asks = [[(Decimal(p), Decimal(q)) for p, q in depth[side]]
+                  for side in ("bids", "asks")]
+    if not bids or not asks or bids[0][0] >= asks[0][0]:
+        raise ValueError("Invalid Binance depth snapshot")
+    mid = (bids[0][0] + asks[0][0]) / 2
+    band = min(mid * Decimal("0.03"), mid - bids[-1][0], asks[-1][0] - mid)
+    bid = sum(q for p, q in bids if p >= mid - band)
+    ask = sum(q for p, q in asks if p <= mid + band)
+    if bid <= 0 or ask <= 0:
+        raise ValueError("Missing depth in symmetric price band")
+    stamp = int(depth["E"]) // 1000
+    end = stamp // 300 * 300 + 300
+    with closing(database()) as db, db:
+        db.execute("INSERT INTO bars VALUES (?, ?, 1, ?) ON CONFLICT(end) DO UPDATE SET "
+                   "total=total+excluded.total, samples=samples+1, last_slot=excluded.last_slot "
+                   "WHERE excluded.last_slot > bars.last_slot",
+                   (end, float((bid - ask) / (bid + ask)), stamp // 5))
+
+
+@contextmanager
+def sampling(loop):
+    stop = Event()
+
+    def collect():
+        with requests.Session() as session:
+            while not stop.is_set():
+                try:
+                    record_depth(session)
+                except (requests.RequestException, OSError, sqlite3.Error, KeyError,
+                        ArithmeticError, TypeError, ValueError) as exc:
+                    logging.warning("Book sampling failed: %s", exc)
+                if not loop or stop.wait(5):
+                    return
+
+    thread = Thread(target=collect, name="binance-depth", daemon=True)
+    thread.start()
+    try:
+        if not loop:
+            thread.join()
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 
 def book_reading(as_of):
-    path = Path(os.getenv("POOPEC_BOOK_DB", "/var/lib/koopec/oscillators.sqlite"))
-    where = """FROM oscillator_samples
-               WHERE exchange='binance' AND symbol='BTCUSDT' AND frame_seconds=300
-                 AND indicator='book_imbalance' AND end_second <= ?"""
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        cutoff = (int(as_of.timestamp()),)
-        db.execute("BEGIN")
-        latest = db.execute("SELECT end_second, mean, rsi " + where
-                            + " ORDER BY end_second DESC LIMIT 1", cutoff).fetchone()
-        if latest is None:
-            raise ValueError("No closed koopec_hands BTCUSDT imbalance bars")
-        end, mean, score = latest
-        if mean is None or not -1 <= mean <= 1:
-            raise ValueError("Missing or invalid closed book imbalance")
-        if score is None:
-            # The feed's in-memory RSI can be cold after its own restart.
-            rows = db.execute("SELECT mean " + where + " AND mean IS NOT NULL ORDER BY end_second", cutoff)
-            score = historical_rsi(value for value, in rows)
-        if not 0 <= score <= 100:
-            raise ValueError("Invalid book RSI")
-        return datetime.fromtimestamp(end, UTC), mean, score
+    with closing(database()) as db:
+        rows = db.execute("SELECT end, total/samples FROM bars WHERE end <= ? "
+                          "ORDER BY end DESC LIMIT 1000", (int(as_of.timestamp()),)).fetchall()
+    history = []
+    for end, value in rows:
+        if history and history[-1][0] - end != 300:
+            break
+        history.append((end, value))
+    score = historical_rsi(value for _, value in reversed(history))
+    end, value = history[0]
+    return datetime.fromtimestamp(end, UTC), value, score
 
 
 def historical_rsi(means):
@@ -52,7 +106,7 @@ def historical_rsi(means):
                 loss = (24 * loss + max(-delta, 0)) / 25
         previous = value
     if changes < 25:
-        raise ValueError("Book RSI needs 26 recorded five-minute bars in POOPEC_BOOK_DB")
+        raise ValueError("Book RSI needs 26 recorded five-minute bars")
     if loss <= 1e-12:
         return 100.0 if gain > 1e-12 else 50.0
     return 100 - 100 / (1 + gain / loss)
