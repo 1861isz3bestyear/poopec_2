@@ -30,7 +30,7 @@ class LiveRecoveryTest(TestCase):
         self.client.wallet_balance.return_value = Decimal(2000)
         now = datetime.now(UTC)
         self.signal = self.enterContext(
-            patch("poopec_2.cli.snapshot", return_value=Signals(now, now, 2, 65, 30))
+            patch("poopec_2.cli.snapshot", return_value=Signals(now, now, 2, 75, 30))
         )
 
     def cycle(self):

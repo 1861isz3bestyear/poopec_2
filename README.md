@@ -1,6 +1,6 @@
 # poopec_2
 
-Bybit mainnet trader based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. All three oscillators use BTCUSDT data. USDC pairs additionally require the BTC spot RSI confirmation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
+Bybit mainnet trader based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. All three oscillators use BTCUSDT data. By default every entry requires all three BTC oscillators to agree in the same evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
 
 The default Bybit USDT perpetuals are `BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT`, evaluated in that order. All five use the same BTC signal inputs. With the default list, each entry targets 18% of the current USDT wallet balance. To add a ticker later, append its symbol to the comma-separated list and restart the service. Existing single-pair configurations using `POOPEC_EXECUTION_PAIR` still work. The plural setting takes precedence.
 
@@ -14,7 +14,7 @@ On each uncached evaluation the bot downloads Bitget’s 24 hourly BTC growth ob
 
 Binance BTCUSDT spot supplies up to 1,000 closed five-minute candles for Wilder RSI(14). RSI below 40 confirms long and above 60 confirms short. A gap resets RSI. Stale or incomplete histories yield null for the affected signal.
 
-The bot polls Binance BTCUSDT futures depth directly while observing or trading. Each snapshot uses up to 1,000 price levels per side and a symmetric band around the midpoint, capped at 3%. The bot averages the BTC quantity imbalance in five-minute bars and calculates Wilder RSI(14). Book RSI above 70 is long and below 30 is short. USDT entries accept either directional flow signal unless the two conflict. USDC entries also require matching price RSI.
+The bot polls Binance BTCUSDT futures depth directly while observing or trading. Each snapshot uses up to 1,000 price levels per side and a symmetric band around the midpoint, capped at 3%. The bot averages the BTC quantity imbalance in five-minute bars and calculates Wilder RSI(14). Book RSI above 70 is long and below 30 is short. Set `POOPEC_MIN_CONFIRMATIONS` to 1, 2, or 3 (default 3) for all tickers. Long votes require book RSI > 70, loan z > POOPEC_Z, or spot RSI < 40 respectively. Short votes use book RSI < 30, loan z < −POOPEC_Z, or spot RSI > 60. Any opposing vote blocks entry. Neutral or unavailable votes do not count. A valid fresh book reading is required at every setting.
 
 The bot keeps its own bars in the same private SQLite database as its trade journals. Run continuously to build history. On startup the bot downloads a recent public Binance BTCUSDT daily bookDepth archive when local history is insufficient. It seeds Wilder smoothing from five-minute means of the archived ±3% BTC depth and uses the first closed live bar for freshness. It skips the price-band and time discontinuity when calculating changes. If no usable archive is available, it needs 15 consecutive local bars. Restarts reuse available history. A book timestamp over ten minutes old cannot authorize an entry.
 

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from enum import Enum
 from math import isfinite
 from statistics import mean, pstdev
 
@@ -12,11 +11,6 @@ from .book_history import book_reading
 
 from .bitget import fetch_growth, growth_momentum
 from .rsi import candles, readings, STEP
-
-class ConfirmationRule(Enum):
-    FLOW = "imbalance or margin-loan"
-    EITHER = "RSI + (imbalance or margin-loan)"
-
 
 @dataclass(frozen=True)
 class Signals:
@@ -28,7 +22,7 @@ class Signals:
     z_border: float = 1.5
     book_imbalance: float | None = None
 
-    def side(self, now: datetime, rule: ConfirmationRule = ConfirmationRule.EITHER) -> str | None:
+    def side(self, now: datetime, min_confirmations: int = 3) -> str | None:
         if not (self.sample <= now < self.sample + timedelta(minutes=5)):
             return None
         if not timedelta() <= now - self.book_time <= timedelta(seconds=600):
@@ -36,12 +30,12 @@ class Signals:
         book = _direction(self.book_rsi)
         loan = 0 if self.loan_z is None else int(self.loan_z > self.z_border) - int(self.loan_z < -self.z_border)
         confirmation = 0 if self.rsi is None else int(self.rsi < 40) - int(self.rsi > 60)
-        if book * loan < 0:
-            return None
-        direction = book or loan
-        if not direction or (rule is not ConfirmationRule.FLOW and confirmation != direction):
-            return None
-        return "Buy" if direction == 1 else "Sell"
+        votes = (book, loan, confirmation)
+        if -1 not in votes and votes.count(1) >= min_confirmations:
+            return "Buy"
+        if 1 not in votes and votes.count(-1) >= min_confirmations:
+            return "Sell"
+        return None
 
 
 def _direction(rate: float | None) -> int:

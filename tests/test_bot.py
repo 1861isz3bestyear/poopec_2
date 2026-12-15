@@ -8,7 +8,7 @@ from poopec_2.bitget import Growth
 from poopec_2.cli import OrderSettings, execute
 from poopec_2.client import BybitLiveClient
 from poopec_2.journal import Journal
-from poopec_2.signals import ConfirmationRule, Signals, snapshot
+from poopec_2.signals import Signals, snapshot
 
 
 class OscillatorTest(TestCase):
@@ -32,11 +32,17 @@ class OscillatorTest(TestCase):
             growth.return_value = points[:7] + points[8:]
             self.assertIsNone(snapshot(session).loan_z)
 
+    def test_configurable_agreement_and_conflict_veto(self):
+        now = datetime.now(UTC)
+        self.assertEqual(Signals(now, now, None, 75, 30).side(now, 2), "Buy")
+        self.assertEqual(Signals(now, now, -2, 50, None).side(now, 1), "Sell")
+        self.assertIsNone(Signals(now, now, -2, 75, 30).side(now, 2))
+
     def test_strict_custom_border(self):
         now = datetime.now(UTC)
         for z, side in ((-2.01, "Sell"), (-2, None), (2, None), (2.01, "Buy")):
-            signal = Signals(now, now, z, 50, None, 2)
-            self.assertEqual(signal.side(now, ConfirmationRule.FLOW), side)
+            signal = Signals(now, now, z, 25 if z < 0 else 75, 70 if z < 0 else 30, 2)
+            self.assertEqual(signal.side(now), side)
 
     def test_protected_sell_and_duplicate(self):
         now = datetime.now(UTC)
@@ -123,12 +129,11 @@ class OscillatorTest(TestCase):
 
     def test_book_freshness_boundary(self):
         now = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
-        for rule in ConfirmationRule:
-            for age, expected in ((600, "Buy"), (600.001, None), (-0.001, None)):
-                with self.subTest(rule=rule, age=age):
-                    book_time = now - timedelta(seconds=age)
-                    signals = Signals(now, book_time, 2, 75, 30)
-                    self.assertEqual(signals.side(now, rule), expected)
+        for age, expected in ((600, "Buy"), (600.001, None), (-0.001, None)):
+            with self.subTest(age=age):
+                book_time = now - timedelta(seconds=age)
+                signals = Signals(now, book_time, 2, 75, 30)
+                self.assertEqual(signals.side(now), expected)
 
     def test_total_settlement_wallet_includes_committed_funds(self):
         client = BybitLiveClient("", "")
@@ -194,21 +199,13 @@ class OscillatorTest(TestCase):
             "lotSizeFilter": {"minOrderQty": "1", "qtyStep": "1"},
         }
         scenarios = (
-            (None, 75, 50, "Buy", None),
-            (None, 25, 70, "Sell", "Sell"),
-            (None, 75, 30, "Buy", "Buy"),
-            (None, 25, 30, "Sell", None),
-            (None, 50, 30, None, None),
-            (2, 50, 50, "Buy", None),
-            (0, 25, 70, "Sell", "Sell"),
-            (-2, 75, 30, None, None),
-            (2, 25, 70, None, None),
-            (2, 75, 70, "Buy", None),
-            (2, 75, 30, "Buy", "Buy"),
-            (0, 50, 30, None, None),
+            (2, 75, 30, "Buy"), (-2, 25, 70, "Sell"),
+            (None, 75, 30, None), (2, 75, None, None),
+            (0, 25, 70, None), (2, 50, 30, None), (2, 75, 50, None),
+            (-2, 75, 30, None), (2, 25, 30, None), (2, 75, 70, None),
         )
         with patch("poopec_2.cli.snapshot") as collect:
-            for loan, book, rsi, usdt, usdc in scenarios:
+            for loan, book, rsi, expected in scenarios:
                 publish_snapshot(shared, Signals(now, now, loan, book, rsi))
                 for pair in ("BTCUSDT", "DOGEUSDT", "BTCUSDC", "DOGEUSDC"):
                     with self.subTest(pair=pair, loan=loan, book=book, rsi=rsi):
@@ -221,7 +218,6 @@ class OscillatorTest(TestCase):
                         self.addCleanup(db.close)
                         client.tunnel_market_order.reset_mock()
                         record = trade_cycle(client, settings, Journal(db, pair), None, shared=shared)
-                        expected = usdt if pair.endswith("USDT") else usdc
                         self.assertEqual(record["side"], expected)
                         if expected:
                             entry = client.tunnel_market_order.call_args.args[0]

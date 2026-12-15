@@ -21,7 +21,7 @@ from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
 from .journal import Journal, trading_journal
 from .state import connect, state_root
 from .protection import exits, positive, reconcile
-from .signals import ConfirmationRule, Signals, snapshot
+from .signals import Signals, snapshot
 
 
 DEFAULT_PAIRS = "BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT"
@@ -96,13 +96,12 @@ class OrderSettings:
         )
 
 
-def execute(client, signals, settings, journal, info, rule=None):
-    rule = rule or pair_rule(settings.execution_pair)
+def execute(client, signals, settings, journal, info, min_confirmations=3):
     candle = signals.sample.isoformat()
     symbol = info["symbol"]
     if journal.processed(candle):
         return None
-    side = signals.side(datetime.now(UTC), rule)
+    side = signals.side(datetime.now(UTC), min_confirmations)
     if not side or settings.allowed_side not in {
         "Both",
         "Long" if side == "Buy" else "Short",
@@ -134,7 +133,7 @@ def execute(client, signals, settings, journal, info, rule=None):
     )
     if client.position(symbol) or client.has_open_orders(symbol):
         raise RuntimeError("Position or outstanding order blocks entry")
-    if signals.side(datetime.now(UTC), rule) != side:
+    if signals.side(datetime.now(UTC), min_confirmations) != side:
         return None
     entry = PendingEntry(side=side, quantity=qty, stop=stop, target=target, link=link)
     if not journal.record(candle, signals, symbol, entry, settings.entry_gap_seconds):
@@ -146,8 +145,7 @@ def execute(client, signals, settings, journal, info, rule=None):
         raise
 
 
-def trade_cycle(client, settings, journal, session, rule=None, shared=None, z_border=1.5):
-    rule = rule or pair_rule(settings.execution_pair)
+def trade_cycle(client, settings, journal, session, min_confirmations=3, shared=None, z_border=1.5):
     info = client.linear_perpetual(settings.execution_pair)
     status = reconcile(client, journal, settings, info)
     if status:
@@ -157,15 +155,11 @@ def trade_cycle(client, settings, journal, session, rule=None, shared=None, z_bo
     if journal.cooling_down(settings.entry_gap_seconds):
         return {"status": "entry cooldown"}
     signals = cached_snapshot(shared, session, z_border) if shared else snapshot(session, z_border)
-    order_id = execute(client, signals, settings, journal, info, rule)
+    order_id = execute(client, signals, settings, journal, info, min_confirmations)
     return asdict(signals) | {
-        "side": signals.side(datetime.now(UTC), rule),
+        "side": signals.side(datetime.now(UTC), min_confirmations),
         "order_id": order_id,
     }
-
-
-def pair_rule(pair):
-    return ConfirmationRule.FLOW if pair.endswith("USDT") else ConfirmationRule.EITHER
 
 
 def read_snapshot(path):
@@ -263,7 +257,12 @@ def main():
     parser.add_argument("--loop", action="store_true", help="repeat evaluations")
     parser.add_argument("--pair", type=str.upper, help="evaluate one ticker")
     parser.add_argument("--z", type=float, default=os.getenv("POOPEC_Z", "1.5"), help="positive margin-loan z-score border")
+    parser.add_argument("--min-confirmations", type=int, choices=(1, 2, 3),
+                        default=os.getenv("POOPEC_MIN_CONFIRMATIONS", "3"),
+                        help="minimum agreeing BTC oscillators (default 3)")
     args = parser.parse_args()
+    if args.min_confirmations not in (1, 2, 3):
+        parser.error("POOPEC_MIN_CONFIRMATIONS must be 1, 2 or 3")
     if not 0 < args.z < float("inf"):
         parser.error("--z must be finite and positive")
     try:
@@ -302,12 +301,13 @@ def main():
                     if args.command == "trade":
                         journal = journals[pair]
                         record = trade_cycle(client, settings[pair], journal, session,
+                                             min_confirmations=args.min_confirmations,
                                              shared=root / "snapshot-local-book-rsi14.json", z_border=args.z)
                         if journal.active():
                             delay = 2
                     else:
                         signals = cached_snapshot(root / "snapshot-local-book-rsi14.json", session, args.z)
-                        record = asdict(signals) | {"side": signals.side(datetime.now(UTC), pair_rule(pair))}
+                        record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations)}
                 except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                         OSError, sqlite3.Error, requests.RequestException) as exc:
                     if not args.loop:
