@@ -6,9 +6,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from decimal import Decimal
-from time import time as epoch_seconds
+from time import monotonic_ns, time as epoch_seconds
 from typing import TYPE_CHECKING, Protocol, Self, cast, runtime_checkable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -88,6 +89,10 @@ class BybitLiveError(RuntimeError):
     """A credential-safe Bybit Demo Trading API error."""
 
 
+class BybitTimestampError(BybitLiveError):
+    """Bybit rejected the signed request timestamp."""
+
+
 class OrderPermissionDenied(BybitLiveError):
     """Bybit explicitly refused to create the requested order."""
 
@@ -104,14 +109,16 @@ class BybitLiveClient:
     environment_name: str = "Bybit Demo Trading"
     user_agent: str = "poopec_2/1.0"
 
+    _exchange_epoch_ms: int | None = field(default=None, init=False, repr=False)
+
     def _request(
         self, method: str, path: str, values: Mapping[str, object] | None = None
     ) -> dict[str, object]:
         # Only replay reads: a failed order response can still mean it executed.
         try:
             return self._request_once(method, path, values)
-        except BybitLiveError as exc:
-            if method != "GET" or "API error [10002]" not in str(exc):
+        except BybitTimestampError:
+            if method != "GET":
                 raise
             return self._request_once(method, path, values)
 
@@ -119,7 +126,10 @@ class BybitLiveClient:
         self, method: str, path: str, values: Mapping[str, object] | None = None
     ) -> dict[str, object]:
         values = values or {}
-        timestamp = str(int(epoch_seconds() * 1000))
+        timestamp = str(
+            int(epoch_seconds() * 1000) if self._exchange_epoch_ms is None
+            else self._exchange_epoch_ms + monotonic_ns() // 1_000_000
+        )
         query = urlencode(sorted(values.items())) if method == "GET" else ""
         body_text = "" if method == "GET" else json.dumps(values, separators=(",", ":"))
         signature = hmac.new(
@@ -171,6 +181,15 @@ class BybitLiveClient:
                 f"{self.environment_name} {method} {path} API error"
                 f" [{payload.get('retCode')}]: {detail}"
             )
+            if payload.get("retCode") == 10002:
+                # Use Bybit's clock at rejection, then advance it with elapsed time.
+                server_ms = payload.get("time")
+                if type(server_ms) is not int or server_ms <= 0:
+                    match = re.search(r"server_timestamp\[(\d{1,16})\]", str(detail))
+                    server_ms = int(match[1]) if match else None
+                if isinstance(server_ms, int) and server_ms > 0:
+                    self._exchange_epoch_ms = server_ms - monotonic_ns() // 1_000_000
+                raise BybitTimestampError(message)
             if method == "POST" and path == "/v5/order/create" and payload.get("retCode") == 10005:
                 raise OrderPermissionDenied(message)
             raise BybitLiveError(message)
