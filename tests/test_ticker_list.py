@@ -19,7 +19,7 @@ from poopec_2.signals import Signals
 class TickerListTest(unittest.TestCase):
     def test_service_evaluates_each_pair_with_its_wallet_share(self):
         now = datetime.now(UTC)
-        neutral = asdict(Signals(now, now, 0, 50, 50)) | {"side": None, "order_id": None}
+        neutral = asdict(Signals(now, 0, False)) | {"side": None, "order_id": None}
         records = [neutral, {"status": "entry cooldown"}, {"status": "paused", "reason": "timeout"},
                    neutral | {"side": "Buy", "order_id": "demo-order"}, neutral]
         with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {
@@ -28,15 +28,15 @@ class TickerListTest(unittest.TestCase):
             "XDG_STATE_HOME": state,
         }, clear=True), patch.object(sys, "argv", ["poopec_2", "trade"]), patch(
             "poopec_2.cli.trade_cycle", side_effect=records
-        ) as cycle, patch("poopec_2.cli.BybitLiveClient") as factory, patch("poopec_2.cli.sampling"), redirect_stdout(StringIO()) as output:
+        ) as cycle, patch("poopec_2.cli.BybitLiveClient") as factory, redirect_stdout(StringIO()) as output:
             client = factory.return_value
             client.wallet_balance.return_value = Decimal(1000)
             client.linear_perpetual.side_effect = lambda pair: {"symbol": pair}
             client.open_order_symbols.return_value = {"ETHUSDT", "UNLISTEDUSDT"}
             main()
             report = json.loads(output.getvalue())
-            self.assertEqual(output.getvalue().count('"bid_ask_imbalance_rsi"'), 1)
-            self.assertEqual(report["oscillators"]["bid_ask_imbalance_rsi"], 50)
+            self.assertEqual(output.getvalue().count('"retest"'), 1)
+            self.assertEqual(report["oscillators"]["retest"], False)
             self.assertEqual(report["tickers_with_open_orders"], ["ETHUSDT"])
             client.open_order_symbols.assert_called_once_with("USDT")
             self.assertEqual(report["tickers"], {

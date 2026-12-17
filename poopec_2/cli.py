@@ -16,7 +16,6 @@ from pathlib import Path
 
 import requests
 
-from .book_history import sampling
 from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
 from .journal import Journal, trading_journal
 from .state import connect, state_root
@@ -164,8 +163,7 @@ def trade_cycle(client, settings, journal, session, min_confirmations=2, shared=
 
 def read_snapshot(path):
     data = json.loads(path.read_text())
-    for key in ("sample", "book_time"):
-        data[key] = datetime.fromisoformat(data[key])
+    data["sample"] = datetime.fromisoformat(data["sample"])
     return Signals(**data)
 
 
@@ -257,14 +255,14 @@ def main():
     parser.add_argument("--loop", action="store_true", help="repeat evaluations")
     parser.add_argument("--pair", type=str.upper, help="evaluate one ticker")
     parser.add_argument("--z", type=float, default=os.getenv("POOPEC_Z", "1.5"), help="positive margin-loan z-score border")
-    parser.add_argument("--min-confirmations", type=int, choices=(1, 2, 3),
+    parser.add_argument("--min-confirmations", type=int, choices=(2,),
                         default=os.getenv("POOPEC_MIN_CONFIRMATIONS", "2"),
                         help="minimum agreeing BTC oscillators (default 2)")
     args = parser.parse_args()
-    if args.min_confirmations not in (1, 2, 3):
-        parser.error("POOPEC_MIN_CONFIRMATIONS must be 1, 2 or 3")
-    if not 0 < args.z < float("inf"):
-        parser.error("--z must be finite and positive")
+    if args.min_confirmations != 2:
+        parser.error("POOPEC_MIN_CONFIRMATIONS must be 2")
+    if args.z != 1.5:
+        parser.error("--z must be 1.5")
     try:
         pairs = configured_pairs(args.pair)
     except ValueError as exc:
@@ -289,7 +287,6 @@ def main():
             symbols = {pair: client.linear_perpetual(pair)["symbol"] for pair in selected}
         else:
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        stack.enter_context(sampling(args.loop))
         due = dict.fromkeys(selected, 0.0)
         ticker_statuses = {}
         latest_oscillators = None
@@ -305,11 +302,11 @@ def main():
                         journal = journals[pair]
                         record = trade_cycle(client, settings[pair], journal, session,
                                              min_confirmations=args.min_confirmations,
-                                             shared=root / "snapshot-okx-live-book-rsi25.json", z_border=args.z)
+                                             shared=root / "snapshot-loan-retest.json", z_border=args.z)
                         if journal.active():
                             delay = 2
                     else:
-                        signals = cached_snapshot(root / "snapshot-okx-live-book-rsi25.json", session, args.z)
+                        signals = cached_snapshot(root / "snapshot-loan-retest.json", session, args.z)
                         record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations)}
                 except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                         OSError, sqlite3.Error, requests.RequestException) as exc:
@@ -339,7 +336,7 @@ def main():
                 if latest_oscillators is None:
                     try:
                         latest_oscillators = asdict(cached_snapshot(
-                            root / "snapshot-okx-live-book-rsi25.json", session, args.z))
+                            root / "snapshot-loan-retest.json", session, args.z))
                     except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                             OSError, sqlite3.Error, requests.RequestException) as exc:
                         report["oscillator_error"] = str(exc)
@@ -347,10 +344,7 @@ def main():
                 report["oscillators"] = {
                     "sample": values.get("sample"),
                     "margin_loan_z": values.get("loan_z"),
-                    "bid_ask_limit_order_imbalance": values.get("book_imbalance"),
-                    "bid_ask_imbalance_rsi": values.get("book_rsi"),
-                    "book_time": values.get("book_time"),
-                    "spot_price_rsi": values.get("rsi"),
+                    "retest": values.get("retest"),
                 }
                 report["tickers"] = ticker_statuses
                 if args.command == "trade":

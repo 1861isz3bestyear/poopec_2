@@ -16,38 +16,33 @@ class OscillatorTest(TestCase):
         sample = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
 
         session = Mock()
-        points = [[str(int(sample.timestamp()*1000) - 300000*i), "1" if i == 0 else "2"]
-                  for i in range(25)]
-        payload = {"code": "0", "data": points}
-        session.get.return_value.json.return_value = payload
-        bars = [(int(sample.timestamp()*1000) - 300000*i, i) for i in reversed(range(1, 21))]
-        with (patch("poopec_2.signals.candles", return_value=bars),
-              patch("poopec_2.signals.book_reading", return_value=(sample, 0.5, 80))):
-            signals = snapshot(session)
-            self.assertAlmostEqual(signals.loan_z, -(24**0.5))
-            self.assertEqual(signals.rsi, 0)
-            self.assertAlmostEqual(signals.book_imbalance, 0.5)
-            self.assertEqual(signals.side(now), "Buy")
-            payload["data"] = points[:7] + points[8:]
-            self.assertIsNone(snapshot(session).loan_z)
+        end = int(sample.timestamp() * 1000)
+        points = [[str(end - 300000*i), "1" if i == 1 else "2"] for i in range(26)]
+        bars = [[str(end - 300000*i), "90", "100" if i in (1, 13) else "95",
+                 "80", "90"] for i in range(1, 14)]
+        loan = {"code": "0", "data": points}
+        spot = {"retCode": 0, "result": {"list": bars}}
+        session.get.side_effect = lambda url, **kw: Mock(json=lambda: loan if "okx" in url else spot)
+        signals = snapshot(session)
+        self.assertAlmostEqual(signals.loan_z, -(24**0.5))
+        self.assertEqual(signals.side(now), "Buy")
+        bars[1][2] = "100"
+        self.assertFalse(snapshot(session).retest)
+        bars.pop()
+        self.assertIsNone(snapshot(session).retest)
+        points.pop(7)
+        self.assertIsNone(snapshot(session).loan_z)
 
-    def test_configurable_agreement_and_conflict_veto(self):
+    def test_both_confirmations_and_strict_thresholds(self):
         now = datetime.now(UTC)
-        self.assertEqual(Signals(now, now, None, 70, None).side(now, 1), "Buy")
-        self.assertEqual(Signals(now, now, None, 30, None).side(now, 1), "Sell")
-        self.assertIsNone(Signals(now, now, None, 75, 30).side(now, 2))
-        self.assertEqual(Signals(now, now, 2, 50, None).side(now, 1), "Sell")
-        self.assertIsNone(Signals(now, now, 2, 75, 30).side(now, 2))
-
-    def test_strict_custom_border(self):
-        now = datetime.now(UTC)
-        for z, side in ((-2.01, "Buy"), (-2, "Buy"), (2, "Sell"), (2.01, "Sell")):
-            signal = Signals(now, now, z, 25 if z > 0 else 75, 70 if z > 0 else 30, 2)
-            self.assertEqual(signal.side(now), side)
+        for z, side in ((-1.51, "Buy"), (-1.5, None), (1.5, None), (1.51, "Sell"), (None, None)):
+            self.assertEqual(Signals(now, z, True).side(now), side)
+            for retest in (False, None):
+                self.assertIsNone(Signals(now, z, retest).side(now))
 
     def test_protected_sell_and_duplicate(self):
         now = datetime.now(UTC)
-        signals = Signals(now, now, 2, 25, 70)
+        signals = Signals(now, 2, True)
         client = Mock()
         client.position.return_value = None
         client.has_open_orders.return_value = False
@@ -73,7 +68,7 @@ class OscillatorTest(TestCase):
 
         journal = fresh_journal()
         info = client.linear_perpetual.return_value
-        neutral = Signals(now, now, 0, 50, 70)
+        neutral = Signals(now, 0, True)
         self.assertIsNone(execute(client, neutral, settings, journal, info))
         client.tunnel_market_order.assert_not_called()
         execute(client, signals, settings, journal, info)
@@ -128,12 +123,12 @@ class OscillatorTest(TestCase):
         )
         client.tunnel_market_order.assert_not_called()
 
-    def test_book_freshness_boundary(self):
+    def test_sample_freshness_boundary(self):
         now = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
-        for age, expected in ((600, "Buy"), (600.001, None), (-0.001, None)):
+        for age, expected in ((299.999, "Buy"), (300, None), (-0.001, None)):
             with self.subTest(age=age):
-                book_time = now - timedelta(seconds=age)
-                signals = Signals(now, book_time, -2, 75, 30)
+                sample = now - timedelta(seconds=age)
+                signals = Signals(sample, -2, True)
                 self.assertEqual(signals.side(now), expected)
 
     def test_total_settlement_wallet_includes_committed_funds(self):
@@ -200,16 +195,15 @@ class OscillatorTest(TestCase):
             "lotSizeFilter": {"minOrderQty": "1", "qtyStep": "1"},
         }
         scenarios = (
-            (-2, 75, 30, "Buy"), (2, 25, 70, "Sell"),
-            (None, 75, 30, None), (2, 75, None, None),
-            (0, 25, 70, "Sell"), (2, 50, 30, None), (2, 75, 50, None),
-            (2, 75, 30, None), (2, 25, 30, None), (2, 75, 70, None),
+            (-2, True, "Buy"), (2, True, "Sell"),
+            (None, True, None), (2, None, None),
+            (0, True, None), (-2, False, None), (2, False, None),
         )
         with patch("poopec_2.cli.snapshot") as collect:
-            for loan, book, rsi, expected in scenarios:
-                publish_snapshot(shared, Signals(now, now, loan, book, rsi))
+            for loan, retest, expected in scenarios:
+                publish_snapshot(shared, Signals(now, loan, retest))
                 for pair in ("BTCUSDT", "DOGEUSDT", "BTCUSDC", "DOGEUSDC"):
-                    with self.subTest(pair=pair, loan=loan, book=book, rsi=rsi):
+                    with self.subTest(pair=pair, loan=loan, retest=retest):
                         with patch.dict("os.environ", {
                             "POOPEC_STOP_PCT": "1", "POOPEC_TARGET_PCT": "2",
                             "POOPEC_INITIAL_USDT": "1000", "POOPEC_INITIAL_USDC": "2000",

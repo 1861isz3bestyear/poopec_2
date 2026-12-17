@@ -1,4 +1,4 @@
-"""Public market inputs for the three BTCUSDT oscillators."""
+"""Public market inputs for the two BTCUSDT oscillators."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -7,45 +7,30 @@ from statistics import fmean, pstdev
 
 import requests
 
-from .book_history import book_reading
+from .retest import Candle, calculated_rows
 
-from .rsi import candles, readings, STEP
+STEP = 300_000
+LOOKBACK = 12
+
 
 @dataclass(frozen=True)
 class Signals:
     sample: datetime
-    book_time: datetime
     loan_z: float | None
-    book_rsi: float
-    rsi: float | None
+    retest: bool | None
     z_border: float = 1.5
-    book_imbalance: float | None = None
 
     def side(self, now: datetime, min_confirmations: int = 2) -> str | None:
         if not (self.sample <= now < self.sample + timedelta(minutes=5)):
             return None
-        if not timedelta() <= now - self.book_time <= timedelta(seconds=600):
+        if (min_confirmations != 2 or self.z_border != 1.5 or self.retest is not True
+                or self.loan_z is None or not isfinite(self.loan_z)):
             return None
-        if min_confirmations == 2 and any(
-            value is None or not isfinite(value) for value in (self.book_rsi, self.loan_z, self.rsi)
-        ):
-            return None
-        book = _direction(self.book_rsi)
-        loan = 0 if self.loan_z is None else int(self.loan_z < -self.z_border) - int(self.loan_z > self.z_border)
-        confirmation = 0 if self.rsi is None else int(self.rsi < 40) - int(self.rsi > 60)
-        votes = (book, loan, confirmation)
-        if -1 not in votes and votes.count(1) >= min_confirmations:
+        if self.loan_z < -1.5:
             return "Buy"
-        if 1 not in votes and votes.count(-1) >= min_confirmations:
+        if self.loan_z > 1.5:
             return "Sell"
         return None
-
-
-def _direction(rate: float | None) -> int:
-    if rate is None:
-        return 0
-    return int(rate >= 70) - int(rate <= 30)
-
 
 
 def loan_score(session, now):
@@ -60,15 +45,39 @@ def loan_score(session, now):
         ratio = float(value)
         if not isfinite(ratio) or ratio < 0:
             return None
-        points[int(timestamp)] = ratio
+        if int(timestamp) < int(now.timestamp() * 1000):
+            points[int(timestamp)] = ratio
     stamps = sorted(points)[-25:]
     if len(stamps) < 25 or any(b - a != STEP for a, b in zip(stamps, stamps[1:])):
         return None
-    if not 0 <= now.timestamp() * 1000 - stamps[-1] < 2 * STEP:
+    if stamps[-1] != int(now.timestamp() * 1000) - STEP:
         return None
     ratios = [points[t] for t in stamps]
     deviation = pstdev(ratios)
     return (ratios[-1] - fmean(ratios)) / deviation if deviation else None
+
+
+def retest_flag(session, sample):
+    end = int(sample.timestamp() * 1000)
+    count = LOOKBACK + 1
+    response = session.get("https://api.bybit.com/v5/market/kline", params={
+        "category": "spot", "symbol": "BTCUSDT", "interval": "5",
+        "end": end - 1, "limit": count,
+    }, timeout=12)
+    response.raise_for_status()
+    payload = response.json()
+    if payload["retCode"] != 0:
+        return None
+    bars = []
+    for row in payload["result"]["list"]:
+        opening, high, low, close = map(float, row[1:5])
+        if not (0 < low <= opening <= high and low <= close <= high and isfinite(high)):
+            return None
+        bars.append(Candle(timestamp=int(row[0]), high=high, low=low, close=close))
+    bars.sort(key=lambda bar: bar.timestamp)
+    if [bar.timestamp for bar in bars] != list(range(end - count * STEP, end, STEP)):
+        return None
+    return calculated_rows(bars, LOOKBACK)[0].retest
 
 
 def snapshot(session: requests.Session, z_border=1.5) -> Signals:
@@ -77,15 +86,11 @@ def snapshot(session: requests.Session, z_border=1.5) -> Signals:
     now = datetime.now(UTC)
     sample = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
     try:
-        loan = loan_score(session, now)
+        loan = loan_score(session, sample)
     except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError, OSError):
         loan = None
-    rsi = None
     try:
-        stamp, _, value = list(readings(candles("binance"), 14))[-1]
-        if stamp + STEP == int(sample.timestamp()) * 1000:
-            rsi = value
-    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
-        pass
-    book_time, imbalance, book_rsi = book_reading(sample)
-    return Signals(sample, book_time, loan, book_rsi, rsi, z_border, imbalance)
+        retest = retest_flag(session, sample)
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
+        retest = None
+    return Signals(sample, loan, retest, z_border)
