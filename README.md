@@ -1,6 +1,6 @@
 # poopec_2
 
-Bybit Demo Trading bot based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. All three oscillators use BTCUSDT data. By default every entry requires all three BTC oscillators to agree in the same evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
+Bybit Demo Trading bot based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. Both oscillators use BTCUSDT data. By default every entry requires both BTC oscillators to agree in the same evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
 
 The default Bybit USDT perpetuals are `BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT`, evaluated in that order. All five use the same BTC signal inputs. With the default list, each entry targets 18% of the current USDT wallet balance. To add a ticker later, append its symbol to the comma-separated list and restart the service. Existing single-pair configurations using `POOPEC_EXECUTION_PAIR` still work. The plural setting takes precedence.
 
@@ -10,13 +10,9 @@ New entry submissions across all configured tickers are spaced at least `POOPEC_
 
 ## Oscillators
 
-The margin oscillator uses the public OKX five-minute BTC margin lending ratio. It standardizes the latest raw ratio against 25 consecutive observations, including the latest, using population standard deviation. Missing history, zero variance, or data at least ten minutes old produces no loan vote. Set `POOPEC_Z` in live.env or pass `--z` (default 1.5). A z-score above the positive threshold votes short. A z-score below the negative threshold votes long. Both boundaries are neutral.
+The margin oscillator uses the public OKX five-minute BTC margin lending ratio. It standardizes the latest raw ratio against 25 consecutive observations, including the latest, using population standard deviation. Both inputs must cover the latest closed five-minute slot. A z-score below −1.5 confirms long and above +1.5 confirms short. Equality is neutral.
 
-Binance BTCUSDT spot supplies up to 1,000 closed five-minute candles for Wilder RSI(14). RSI below 40 confirms long and above 60 confirms short. A gap resets RSI. Stale or incomplete histories yield null for the affected signal.
-
-The bot polls Binance BTCUSDT futures depth directly while observing or trading. Each snapshot uses up to 1,000 price levels per side and a symmetric band around the midpoint, capped at 3%. The bot averages the BTC quantity imbalance in five-minute bars and calculates Wilder RSI(25), following the Crypto Metrics Pro five-minute BTC Binance Futures 3% preset. The available depth may cover less than the reference band. Book RSI at or above 70 is long and at or below 30 is short. Set `POOPEC_MIN_CONFIRMATIONS` to 1, 2, or 3 (default 2) for all tickers. Long votes require book RSI ≥ 70, loan z < −POOPEC_Z, or spot RSI < 40 respectively. Short votes use book RSI ≤ 30, loan z > POOPEC_Z, or spot RSI > 60. Any opposing vote blocks entry. With two confirmations, all three readings must be available and finite. The third may agree or be neutral. A valid fresh book reading is required at every setting.
-
-The bot keeps its own bars in the same private SQLite database as its trade journals. The book RSI requires 26 consecutive completed local bars ending with the latest closed bar. Each bar needs samples in at least 48 of its 60 five-second slots, including a sample in the final 15 seconds. Missing or insufficiently sampled bars restart warm-up. Restarts reuse qualifying local history. Freshness uses the start of the last observed five-second slot.
+The Bybit BTCUSDT spot retest uses the high and low of the preceding 12 closed candles (one hour). The immediately preceding candle must have cleared the relevant 0.2% wick band before the signal candle touches it again. Either an upper or lower retest confirms the direction supplied by margin. Missing data or a gap blocks entry. The entry settings require `POOPEC_Z=1.5` and `POOPEC_MIN_CONFIRMATIONS=2`.
 
 Run a single public observation with `uv run --locked poopec_2 observe --z 1.5`. Add `--loop` for repeated polling.
 
@@ -36,7 +32,7 @@ sudo systemctl enable --now poopec_2.service
 sudo journalctl -u poopec_2.service -f
 ```
 
-Systemd assigns the service a dedicated `poopec_2` identity. The runtime has a read-only application under `/opt/poopec_2`, a private temporary directory, and a private persistent state directory. Depth history, per-ticker decisions, and recovery records share **`/var/lib/poopec_2/poopec_2.sqlite3`**. Each ticker retains its own settings fingerprint and active-position constraint. On upgrade the bot imports its earlier journal and history files once. Standalone CLI runs use `~/.local/state/poopec_2` or the corresponding XDG state directory.
+Systemd assigns the service a dedicated `poopec_2` identity. The runtime has a read-only application under `/opt/poopec_2`, a private temporary directory, and a private persistent state directory. Per-ticker decisions and recovery records share **`/var/lib/poopec_2/poopec_2.sqlite3`**. Each ticker retains its own settings fingerprint and active-position constraint. On upgrade the bot imports its earlier journal files once. Standalone CLI runs use `~/.local/state/poopec_2` or the corresponding XDG state directory.
 
 For subsequent updates run `sh install.sh` and `sudo systemctl restart poopec_2.service`. Stop with `sudo systemctl stop poopec_2.service`. Existing exchange orders and positions remain on Bybit. Before changing accounts or exit settings, reconcile pending entries and verify the old symbol is flat with no open orders.
 
