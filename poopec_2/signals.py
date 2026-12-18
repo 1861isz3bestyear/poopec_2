@@ -1,4 +1,4 @@
-"""Public market inputs for the two BTCUSDT oscillators."""
+"""Public market inputs for the BTCUSDT oscillators."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -7,6 +7,7 @@ from statistics import fmean, pstdev
 
 import requests
 
+from .rsi import readings
 from .retest import Candle, calculated_rows
 
 STEP = 300_000
@@ -20,10 +21,13 @@ class Signals:
     retest: bool | None
     z_border: float = 1.5
 
-    def side(self, now: datetime, min_confirmations: int = 2) -> str | None:
+    price_rsi: float | None = None
+
+    def side(self, now: datetime, min_confirmations: int = 3, rsi_min=35, rsi_max=65) -> str | None:
         if not (self.sample <= now < self.sample + timedelta(minutes=5)):
             return None
-        if (min_confirmations != 2 or self.z_border != 1.5 or self.retest is not True
+        if (min_confirmations != 3 or self.z_border != 1.5 or self.retest is not True
+                or not rsi_confirmation(self.price_rsi, rsi_min, rsi_max)
                 or self.loan_z is None or not isfinite(self.loan_z)):
             return None
         if self.loan_z < -1.5:
@@ -57,30 +61,54 @@ def loan_score(session, now):
     return (ratios[-1] - fmean(ratios)) / deviation if deviation else None
 
 
-def retest_flag(session, sample):
+def spot_signals(session, sample, rsi_period):
     end = int(sample.timestamp() * 1000)
     count = LOOKBACK + 1
     response = session.get("https://api.bybit.com/v5/market/kline", params={
         "category": "spot", "symbol": "BTCUSDT", "interval": "5",
-        "end": end - 1, "limit": count,
+        "end": end - 1, "limit": 1000,
     }, timeout=12)
     response.raise_for_status()
     payload = response.json()
     if payload["retCode"] != 0:
-        return None
+        return None, None
+    rows = sorted(payload["result"]["list"], key=lambda row: int(row[0]))
+    recent = rows[-count:]
+    stamps = [int(row[0]) for row in recent]
+    if not stamps or stamps[-1] != end - STEP:
+        return None, None
+
     bars = []
-    for row in payload["result"]["list"]:
-        opening, high, low, close = map(float, row[1:5])
-        if not (0 < low <= opening <= high and low <= close <= high and isfinite(high)):
-            return None
-        bars.append(Candle(timestamp=int(row[0]), high=high, low=low, close=close))
-    bars.sort(key=lambda bar: bar.timestamp)
-    if [bar.timestamp for bar in bars] != list(range(end - count * STEP, end, STEP)):
-        return None
-    return calculated_rows(bars, LOOKBACK)[0].retest
+    retest = None
+    if stamps == list(range(end - count * STEP, end, STEP)):
+        for row in recent:
+            opening, high, low, close = map(float, row[1:5])
+            if not (0 < low <= opening <= high and low <= close <= high and isfinite(high)):
+                break
+            bars.append(Candle(timestamp=int(row[0]), high=high, low=low, close=close))
+        else:
+            retest = calculated_rows(bars, LOOKBACK)[0].retest
+
+    points = []
+    for row in rows:
+        try:
+            close = float(row[4])
+        except (TypeError, IndexError, ValueError):
+            continue
+        if isfinite(close) and close > 0:
+            points.append((int(row[0]), close))
+    if not points or points[-1][0] != end - STEP:
+        return retest, None
+    for _, _, price_rsi in readings(points, rsi_period):
+        pass
+    return retest, price_rsi
 
 
-def snapshot(session: requests.Session, z_border=1.5) -> Signals:
+def rsi_confirmation(value, lower, upper):
+    return None if value is None else lower < value < upper
+
+
+def snapshot(session: requests.Session, z_border=1.5, rsi_period=14) -> Signals:
     if not isfinite(z_border) or z_border <= 0:
         raise ValueError("z border must be finite and positive")
     now = datetime.now(UTC)
@@ -90,7 +118,7 @@ def snapshot(session: requests.Session, z_border=1.5) -> Signals:
     except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError, OSError):
         loan = None
     try:
-        retest = retest_flag(session, sample)
+        retest, price_rsi = spot_signals(session, sample, rsi_period)
     except (requests.RequestException, OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
-        retest = None
-    return Signals(sample, loan, retest, z_border)
+        retest, price_rsi = None, None
+    return Signals(sample, loan, retest, z_border, price_rsi)
