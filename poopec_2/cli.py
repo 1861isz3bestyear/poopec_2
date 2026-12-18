@@ -20,7 +20,7 @@ from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
 from .journal import Journal, trading_journal
 from .state import connect, state_root
 from .protection import exits, positive, reconcile
-from .signals import Signals, snapshot
+from .signals import Signals, rsi_confirmation, snapshot
 
 
 DEFAULT_PAIRS = "BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT"
@@ -95,12 +95,12 @@ class OrderSettings:
         )
 
 
-def execute(client, signals, settings, journal, info, min_confirmations=2):
+def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_min=35, rsi_max=65):
     candle = signals.sample.isoformat()
     symbol = info["symbol"]
     if journal.processed(candle):
         return None
-    side = signals.side(datetime.now(UTC), min_confirmations)
+    side = signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max)
     if not side or settings.allowed_side not in {
         "Both",
         "Long" if side == "Buy" else "Short",
@@ -132,7 +132,7 @@ def execute(client, signals, settings, journal, info, min_confirmations=2):
     )
     if client.position(symbol) or client.has_open_orders(symbol):
         raise RuntimeError("Position or outstanding order blocks entry")
-    if signals.side(datetime.now(UTC), min_confirmations) != side:
+    if signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max) != side:
         return None
     entry = PendingEntry(side=side, quantity=qty, stop=stop, target=target, link=link)
     if not journal.record(candle, signals, symbol, entry, settings.entry_gap_seconds):
@@ -144,7 +144,8 @@ def execute(client, signals, settings, journal, info, min_confirmations=2):
         raise
 
 
-def trade_cycle(client, settings, journal, session, min_confirmations=2, shared=None, z_border=1.5):
+def trade_cycle(client, settings, journal, session, min_confirmations=3, shared=None,
+                z_border=1.5, rsi_period=14, rsi_min=35, rsi_max=65):
     info = client.linear_perpetual(settings.execution_pair)
     status = reconcile(client, journal, settings, info)
     if status:
@@ -153,10 +154,10 @@ def trade_cycle(client, settings, journal, session, min_confirmations=2, shared=
         return {"status": "reentry disabled"}
     if journal.cooling_down(settings.entry_gap_seconds):
         return {"status": "entry cooldown"}
-    signals = cached_snapshot(shared, session, z_border) if shared else snapshot(session, z_border)
-    order_id = execute(client, signals, settings, journal, info, min_confirmations)
+    signals = cached_snapshot(shared, session, z_border, rsi_period) if shared else snapshot(session, z_border, rsi_period)
+    order_id = execute(client, signals, settings, journal, info, min_confirmations, rsi_min, rsi_max)
     return asdict(signals) | {
-        "side": signals.side(datetime.now(UTC), min_confirmations),
+        "side": signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max),
         "order_id": order_id,
     }
 
@@ -173,7 +174,7 @@ def publish_snapshot(path, signals):
     temporary.replace(path)
 
 
-def cached_snapshot(path, session, z_border=1.5):
+def cached_snapshot(path, session, z_border=1.5, rsi_period=14):
     # Reuse fresh BTC observations during the active position polling loop.
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -186,7 +187,7 @@ def cached_snapshot(path, session, z_border=1.5):
                     return signals
         except FileNotFoundError:
             pass
-        signals = snapshot(session, z_border)
+        signals = snapshot(session, z_border, rsi_period)
         publish_snapshot(path, signals)
         return signals
 
@@ -255,12 +256,19 @@ def main():
     parser.add_argument("--loop", action="store_true", help="repeat evaluations")
     parser.add_argument("--pair", type=str.upper, help="evaluate one ticker")
     parser.add_argument("--z", type=float, default=os.getenv("POOPEC_Z", "1.5"), help="positive margin-loan z-score border")
-    parser.add_argument("--min-confirmations", type=int, choices=(2,),
-                        default=os.getenv("POOPEC_MIN_CONFIRMATIONS", "2"),
-                        help="minimum agreeing BTC oscillators (default 2)")
+    parser.add_argument("--min-confirmations", type=int, choices=(3,),
+                        default=os.getenv("POOPEC_MIN_CONFIRMATIONS", "3"),
+                        help="require all three BTC oscillators")
+    parser.add_argument("--rsi-period", type=int, default=os.getenv("POOPEC_RSI_PERIOD", "14"))
+    parser.add_argument("--rsi-min", type=float, default=os.getenv("POOPEC_RSI_MIN", "35"))
+    parser.add_argument("--rsi-max", type=float, default=os.getenv("POOPEC_RSI_MAX", "65"))
     args = parser.parse_args()
-    if args.min_confirmations != 2:
-        parser.error("POOPEC_MIN_CONFIRMATIONS must be 2")
+    if not 0 <= args.rsi_min < args.rsi_max <= 100:
+        parser.error("RSI borders must satisfy 0 <= min < max <= 100")
+    if not 1 <= args.rsi_period <= 999:
+        parser.error("--rsi-period must be between 1 and 999")
+    if args.min_confirmations != 3:
+        parser.error("POOPEC_MIN_CONFIRMATIONS must be 3")
     if args.z != 1.5:
         parser.error("--z must be 1.5")
     try:
@@ -269,6 +277,7 @@ def main():
         parser.error(str(exc))
     selected = [args.pair] if args.pair else pairs
     root = state_root()
+    snapshot_path = root / f"snapshot-loan-retest-rsi-{args.rsi_period}.json"
     with ExitStack() as stack:
         session = stack.enter_context(requests.Session())
         if args.command in {"account", "trade"}:
@@ -302,12 +311,14 @@ def main():
                         journal = journals[pair]
                         record = trade_cycle(client, settings[pair], journal, session,
                                              min_confirmations=args.min_confirmations,
-                                             shared=root / "snapshot-loan-retest.json", z_border=args.z)
+                                             rsi_min=args.rsi_min, rsi_max=args.rsi_max,
+                                             shared=snapshot_path, z_border=args.z, rsi_period=args.rsi_period)
                         if journal.active():
                             delay = 2
                     else:
-                        signals = cached_snapshot(root / "snapshot-loan-retest.json", session, args.z)
-                        record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations)}
+                        signals = cached_snapshot(snapshot_path, session, args.z, args.rsi_period)
+                        record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations,
+                                                                        args.rsi_min, args.rsi_max)}
                 except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                         OSError, sqlite3.Error, requests.RequestException) as exc:
                     if not args.loop:
@@ -336,7 +347,7 @@ def main():
                 if latest_oscillators is None:
                     try:
                         latest_oscillators = asdict(cached_snapshot(
-                            root / "snapshot-loan-retest.json", session, args.z))
+                            snapshot_path, session, args.z, args.rsi_period))
                     except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                             OSError, sqlite3.Error, requests.RequestException) as exc:
                         report["oscillator_error"] = str(exc)
@@ -345,6 +356,8 @@ def main():
                     "sample": values.get("sample"),
                     "margin_loan_z": values.get("loan_z"),
                     "retest": values.get("retest"),
+                    "price_rsi": values.get("price_rsi"),
+                    "price_rsi_confirm": rsi_confirmation(values.get("price_rsi"), args.rsi_min, args.rsi_max),
                 }
                 report["tickers"] = ticker_statuses
                 if args.command == "trade":

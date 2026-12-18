@@ -30,7 +30,7 @@ class LiveRecoveryTest(TestCase):
         self.client.wallet_balance.return_value = Decimal(2000)
         now = datetime.now(UTC)
         self.signal = self.enterContext(
-            patch("poopec_2.cli.snapshot", return_value=Signals(now, -2, True))
+            patch("poopec_2.cli.snapshot", return_value=Signals(now, -2, True, price_rsi=50))
         )
 
     def cycle(self):
@@ -53,7 +53,7 @@ class LiveRecoveryTest(TestCase):
         self.settings = OrderSettings(Decimal(1), Decimal(2), capital_cap=Decimal(2000), execution_pair="DOGEUSDT")
         self.client.linear_perpetual.return_value["symbol"] = "DOGEUSDT"
         self.cycle()
-        self.signal.assert_called_once_with(None, 1.5)
+        self.signal.assert_called_once_with(None, 1.5, 14)
         self.client.linear_perpetual.assert_called_once_with("DOGEUSDT")
         self.client.last_price.assert_called_once_with("DOGEUSDT")
         self.assertEqual(self.client.tunnel_market_order.call_args.kwargs["symbol"], "DOGEUSDT")

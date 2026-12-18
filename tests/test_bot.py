@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from poopec_2.cli import OrderSettings, execute
 from poopec_2.client import BybitLiveClient
 from poopec_2.journal import Journal
-from poopec_2.signals import Signals, snapshot
+from poopec_2.signals import Signals, rsi_confirmation, snapshot
 
 
 class OscillatorTest(TestCase):
@@ -25,7 +25,13 @@ class OscillatorTest(TestCase):
         session.get.side_effect = lambda url, **kw: Mock(json=lambda: loan if "okx" in url else spot)
         signals = snapshot(session)
         self.assertAlmostEqual(signals.loan_z, -(24**0.5))
+        self.assertIsNone(signals.side(now))
+        self.assertIsNone(signals.price_rsi)
+        bars.extend([[str(end - 300000*i), "90", "95", "80", "90"] for i in (14, 15)])
+        signals = snapshot(session)
+        self.assertEqual(signals.price_rsi, 50)
         self.assertEqual(signals.side(now), "Buy")
+        del bars[-2:]
         bars[1][2] = "100"
         self.assertFalse(snapshot(session).retest)
         bars.pop()
@@ -33,16 +39,30 @@ class OscillatorTest(TestCase):
         points.pop(7)
         self.assertIsNone(snapshot(session).loan_z)
 
-    def test_both_confirmations_and_strict_thresholds(self):
+    def test_rsi_confirmation(self):
+        for value, expected in [(None, None), (35, False), (50, True), (65, False)]:
+            self.assertIs(rsi_confirmation(value, 35, 65), expected)
+        self.assertFalse(rsi_confirmation(50, 55, 75))
+
+    def test_all_three_confirmations_and_strict_thresholds(self):
         now = datetime.now(UTC)
         for z, side in ((-1.51, "Buy"), (-1.5, None), (1.5, None), (1.51, "Sell"), (None, None)):
-            self.assertEqual(Signals(now, z, True).side(now), side)
+            self.assertEqual(Signals(now, z, True, price_rsi=50).side(now), side)
             for retest in (False, None):
-                self.assertIsNone(Signals(now, z, retest).side(now))
+                self.assertIsNone(Signals(now, z, retest, price_rsi=50).side(now))
+
+    def test_price_rsi_gates_entry_in_both_directions(self):
+        now = datetime.now(UTC)
+        for z, side in ((-2, "Buy"), (2, "Sell")):
+            for value in (None, 34, 35, 65, 66):
+                signals = Signals(now, z, True, price_rsi=value)
+                self.assertIsNone(signals.side(now))
+            signals = Signals(now, z, True, price_rsi=70)
+            self.assertEqual(signals.side(now, rsi_min=60, rsi_max=80), side)
 
     def test_protected_sell_and_duplicate(self):
         now = datetime.now(UTC)
-        signals = Signals(now, 2, True)
+        signals = Signals(now, 2, True, price_rsi=50)
         client = Mock()
         client.position.return_value = None
         client.has_open_orders.return_value = False
@@ -68,7 +88,7 @@ class OscillatorTest(TestCase):
 
         journal = fresh_journal()
         info = client.linear_perpetual.return_value
-        neutral = Signals(now, 0, True)
+        neutral = Signals(now, 0, True, price_rsi=50)
         self.assertIsNone(execute(client, neutral, settings, journal, info))
         client.tunnel_market_order.assert_not_called()
         execute(client, signals, settings, journal, info)
@@ -128,7 +148,7 @@ class OscillatorTest(TestCase):
         for age, expected in ((299.999, "Buy"), (300, None), (-0.001, None)):
             with self.subTest(age=age):
                 sample = now - timedelta(seconds=age)
-                signals = Signals(sample, -2, True)
+                signals = Signals(sample, -2, True, price_rsi=50)
                 self.assertEqual(signals.side(now), expected)
 
     def test_total_settlement_wallet_includes_committed_funds(self):
@@ -201,7 +221,7 @@ class OscillatorTest(TestCase):
         )
         with patch("poopec_2.cli.snapshot") as collect:
             for loan, retest, expected in scenarios:
-                publish_snapshot(shared, Signals(now, loan, retest))
+                publish_snapshot(shared, Signals(now, loan, retest, price_rsi=50))
                 for pair in ("BTCUSDT", "DOGEUSDT", "BTCUSDC", "DOGEUSDC"):
                     with self.subTest(pair=pair, loan=loan, retest=retest):
                         with patch.dict("os.environ", {

@@ -1,6 +1,6 @@
 # poopec_2
 
-Bybit Demo Trading bot based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. Both oscillators use BTCUSDT data. By default every entry requires both BTC oscillators to agree in the same evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
+Bybit Demo Trading bot based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. The oscillators use BTC market data. Every entry requires margin, retest, and price RSI to confirm in the same five-minute evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
 
 The default Bybit USDT perpetuals are `BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT`, evaluated in that order. All five use the same BTC signal inputs. With the default list, each entry targets 18% of the current USDT wallet balance. To add a ticker later, append its symbol to the comma-separated list and restart the service. Existing single-pair configurations using `POOPEC_EXECUTION_PAIR` still work. The plural setting takes precedence.
 
@@ -10,9 +10,11 @@ New entry submissions across all configured tickers are spaced at least `POOPEC_
 
 ## Oscillators
 
-The margin oscillator uses the public OKX five-minute BTC margin lending ratio. It standardizes the latest raw ratio against 25 consecutive observations, including the latest, using population standard deviation. Both inputs must cover the latest closed five-minute slot. A z-score below −1.5 confirms long and above +1.5 confirms short. Equality is neutral.
+The margin oscillator uses the public OKX five-minute BTC margin lending ratio. It standardizes the latest raw ratio against 25 consecutive observations, including the latest, using population standard deviation. All three inputs must cover the latest closed five-minute slot. A z-score below −1.5 confirms long and above +1.5 confirms short. Equality is neutral.
 
-The Bybit BTCUSDT spot retest uses the high and low of the preceding 12 closed candles (one hour). The immediately preceding candle must have cleared the relevant 0.2% wick band before the signal candle touches it again. Either an upper or lower retest confirms the direction supplied by margin. Missing data or a gap blocks entry. The entry settings require `POOPEC_Z=1.5` and `POOPEC_MIN_CONFIRMATIONS=2`.
+The Bybit BTCUSDT spot retest uses the high and low of the preceding 12 closed candles (one hour). The immediately preceding candle must have cleared the relevant 0.2% wick band before the signal candle touches it again. Either an upper or lower retest confirms the direction supplied by margin. Missing data or a gap blocks entry. The entry settings require `POOPEC_Z=1.5` and `POOPEC_MIN_CONFIRMATIONS=3`.
+
+The oscillator report also shows Wilder price RSI on closed five-minute Bybit BTCUSDT spot candles. `price_rsi_confirm` is true strictly between the configured borders, false at or beyond them, and null while RSI is unavailable. Only a true RSI confirmation permits entry in the direction supplied by margin. Configure the period and borders with `--rsi-period`, `--rsi-min`, and `--rsi-max`, or with `POOPEC_RSI_PERIOD`, `POOPEC_RSI_MIN`, and `POOPEC_RSI_MAX`. Defaults are 14, 35, and 65 respectively.
 
 Run a single public observation with `uv run --locked poopec_2 observe --z 1.5`. Add `--loop` for repeated polling.
 
