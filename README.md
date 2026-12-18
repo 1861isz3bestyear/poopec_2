@@ -1,6 +1,6 @@
 # poopec_2
 
-Bybit Demo Trading bot based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. The oscillators use BTC market data. Every entry requires margin, retest, and price RSI to confirm in the same five-minute evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
+Bybit trading bot based on poopec v1.0.0. One service evaluates each configured USDT or USDC linear perpetual and manages one position per ticker. The oscillators use BTC market data. Every entry requires margin, retest, and price RSI to confirm in the same five-minute evaluation. Each position uses the existing leverage, full-position SL/TP, optional trailing stops, and SQLite recovery.
 
 The default Bybit USDT perpetuals are `BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT`, evaluated in that order. All five use the same BTC signal inputs. With the default list, each entry targets 18% of the current USDT wallet balance. To add a ticker later, append its symbol to the comma-separated list and restart the service. Existing single-pair configurations using `POOPEC_EXECUTION_PAIR` still work. The plural setting takes precedence.
 
@@ -27,7 +27,9 @@ sh install.sh
 sudoedit /etc/poopec_2/live.env
 ```
 
-Create an API key in Bybit Demo Trading. Set its key and secret, the tickers, and positive stop and target percentages below 100. The service sends Bybit REST requests to `https://api-demo.bybit.com`. Start demo trading with:
+Demo trading is the default. For real-money trading, set `POOPEC_BYBIT_ENVIRONMENT=mainnet` in `/etc/poopec_2/live.env` and supply a Bybit mainnet key and secret in `BYBIT_API_KEY` and `BYBIT_API_SECRET`. Set the tickers and positive stop and target percentages below 100. Mainnet uses `https://api.bybit.com` and stores its trading journal under the state directory’s `mainnet/` subdirectory. Before switching environments, reconcile pending entries and close positions in the current environment.
+
+For a standalone read-only check with mainnet credentials exported, run `uv run --locked poopec_2 account --environment mainnet`. The same option on `trade` enables real orders. Start the configured service with
 
 ```sh
 sudo systemctl enable --now poopec_2.service

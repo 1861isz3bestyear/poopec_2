@@ -262,7 +262,12 @@ def main():
     parser.add_argument("--rsi-period", type=int, default=os.getenv("POOPEC_RSI_PERIOD", "14"))
     parser.add_argument("--rsi-min", type=float, default=os.getenv("POOPEC_RSI_MIN", "35"))
     parser.add_argument("--rsi-max", type=float, default=os.getenv("POOPEC_RSI_MAX", "65"))
+    parser.add_argument("--environment", choices=("demo", "mainnet"),
+                        default=os.getenv("POOPEC_BYBIT_ENVIRONMENT", "demo"),
+                        help="Bybit execution account (default: demo)")
     args = parser.parse_args()
+    if args.environment not in ("demo", "mainnet"):
+        parser.error("POOPEC_BYBIT_ENVIRONMENT must be demo or mainnet")
     if not 0 <= args.rsi_min < args.rsi_max <= 100:
         parser.error("RSI borders must satisfy 0 <= min < max <= 100")
     if not 1 <= args.rsi_period <= 999:
@@ -281,7 +286,13 @@ def main():
     with ExitStack() as stack:
         session = stack.enter_context(requests.Session())
         if args.command in {"account", "trade"}:
-            client = BybitLiveClient(os.environ["BYBIT_API_KEY"], os.environ["BYBIT_API_SECRET"])
+            key, secret = os.environ["BYBIT_API_KEY"], os.environ["BYBIT_API_SECRET"]
+            if args.environment == "mainnet":
+                client = BybitLiveClient(key, secret, base_url="https://api.bybit.com",
+                                         environment_name="Bybit mainnet")
+                root = root / "mainnet"
+            else:
+                client = BybitLiveClient(key, secret)
         if args.command == "account":
             for pair in selected:
                 symbol = client.linear_perpetual(pair)["symbol"]
