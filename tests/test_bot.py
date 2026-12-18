@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from poopec_2.cli import OrderSettings, execute
 from poopec_2.client import BybitLiveClient
 from poopec_2.journal import Journal
-from poopec_2.signals import Signals, rsi_confirmation, snapshot
+from poopec_2.signals import Signals, rsi_confirmation, snapshot, spot_signals
 
 
 class OscillatorTest(TestCase):
@@ -38,6 +38,26 @@ class OscillatorTest(TestCase):
         self.assertIsNone(snapshot(session).retest)
         points.pop(7)
         self.assertIsNone(snapshot(session).loan_z)
+
+    def test_incremental_candles_match_full_window_and_recover_missing_page(self):
+        step = 300_000
+        bars = [[str(i * step), "100", "120", "80", str(90 + i % 21)]
+                for i in range(1004)]
+        history = []
+        sample = datetime.fromtimestamp(1000 * step / 1000, UTC)
+        with patch("poopec_2.signals.fetch_spot_rows") as fetch:
+            fetch.return_value = bars[:1000]
+            spot_signals(None, sample, 14, history)
+            fetch.return_value = bars[1000:1001]
+            sample += timedelta(minutes=5)
+            actual = spot_signals(None, sample, 14, history)
+            fetch.assert_called_with(None, 1001 * step, 1)
+            fetch.return_value = bars[1:1001]
+            self.assertEqual(actual, spot_signals(None, sample, 14))
+            fetch.side_effect = [bars[1003:], bars[4:]]
+            spot_signals(None, sample + timedelta(minutes=15), 14, history)
+            self.assertEqual([call.args[-1] for call in fetch.call_args_list[-2:]], [3, 1000])
+            self.assertEqual(history, bars[4:])
 
     def test_rsi_confirmation(self):
         for value, expected in [(None, None), (35, False), (50, True), (65, False)]:

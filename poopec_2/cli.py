@@ -23,6 +23,7 @@ from .protection import exits, positive, reconcile
 from .signals import Signals, rsi_confirmation, snapshot
 
 
+POLL_SECONDS = 60
 DEFAULT_PAIRS = "BTCUSDT,ETHUSDT,DOGEUSDT,SOLUSDT,XRPUSDT"
 DEFAULT_PAIR = DEFAULT_PAIRS.split(",")[0]
 
@@ -145,20 +146,23 @@ def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_m
 
 
 def trade_cycle(client, settings, journal, session, min_confirmations=3, shared=None,
-                z_border=1.5, rsi_period=14, rsi_min=35, rsi_max=65):
-    info = client.linear_perpetual(settings.execution_pair)
+                z_border=1.5, rsi_period=14, rsi_min=35, rsi_max=65, info=None, history=None):
+    if info is None:
+        info = client.linear_perpetual(settings.execution_pair)
     status = reconcile(client, journal, settings, info)
     if status:
         return {"status": status}
     if not settings.allow_reentry and journal.entered():
-        return {"status": "reentry disabled"}
+        return {"status": "reentry disabled", "confirmed_flat": True}
     if journal.cooling_down(settings.entry_gap_seconds):
-        return {"status": "entry cooldown"}
-    signals = cached_snapshot(shared, session, z_border, rsi_period) if shared else snapshot(session, z_border, rsi_period)
+        return {"status": "entry cooldown", "confirmed_flat": True}
+    signals = cached_snapshot(shared, session, z_border, rsi_period, history) if shared else snapshot(session, z_border, rsi_period)
     order_id = execute(client, signals, settings, journal, info, min_confirmations, rsi_min, rsi_max)
+    side = signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max)
     return asdict(signals) | {
-        "side": signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max),
+        "side": side,
         "order_id": order_id,
+        "confirmed_flat": order_id is None and side is None,
     }
 
 
@@ -174,20 +178,22 @@ def publish_snapshot(path, signals):
     temporary.replace(path)
 
 
-def cached_snapshot(path, session, z_border=1.5, rsi_period=14):
+def cached_snapshot(path, session, z_border=1.5, rsi_period=14, history=None):
     # Reuse fresh BTC observations during the active position polling loop.
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = datetime.now(UTC)
         try:
             age = now.timestamp() - path.stat().st_mtime
-            if 0 <= age < 30:
+            if 0 <= age < 300:
                 signals = read_snapshot(path)
                 if signals.z_border == z_border and signals.sample <= now < signals.sample + timedelta(minutes=5):
-                    return signals
+                    complete = None not in (signals.loan_z, signals.retest, signals.price_rsi)
+                    if complete or age < POLL_SECONDS:
+                        return signals
         except FileNotFoundError:
             pass
-        signals = snapshot(session, z_border, rsi_period)
+        signals = snapshot(session, z_border, rsi_period, history=history)
         publish_snapshot(path, signals)
         return signals
 
@@ -293,6 +299,7 @@ def main():
                 root = root / "mainnet"
             else:
                 client = BybitLiveClient(key, secret)
+            stack.callback(client.session.close)
         if args.command == "account":
             for pair in selected:
                 symbol = client.linear_perpetual(pair)["symbol"]
@@ -304,30 +311,34 @@ def main():
         if args.command == "trade":
             settings = {p: OrderSettings.load(p, len(pairs)) for p in pairs}
             journals = open_journals(stack, root, client, settings)
-            symbols = {pair: client.linear_perpetual(pair)["symbol"] for pair in selected}
+            instruments = {pair: client.linear_perpetual(pair) for pair in selected}
+            refreshed = dict.fromkeys(selected, time.monotonic())
         else:
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        history = []
         due = dict.fromkeys(selected, 0.0)
         ticker_statuses = {}
         latest_oscillators = None
         next_report = 0.0
         while True:
             status_changed = False
+            flat_pairs = set()
             for pair in selected:
                 if time.monotonic() < due[pair]:
                     continue
-                delay = 30
                 try:
                     if args.command == "trade":
                         journal = journals[pair]
+                        if time.monotonic() - refreshed[pair] >= 3600:
+                            instruments[pair] = client.linear_perpetual(pair)
+                            refreshed[pair] = time.monotonic()
                         record = trade_cycle(client, settings[pair], journal, session,
                                              min_confirmations=args.min_confirmations,
                                              rsi_min=args.rsi_min, rsi_max=args.rsi_max,
-                                             shared=snapshot_path, z_border=args.z, rsi_period=args.rsi_period)
-                        if journal.active():
-                            delay = 2
+                                             shared=snapshot_path, z_border=args.z, rsi_period=args.rsi_period,
+                                             info=instruments[pair], history=history)
                     else:
-                        signals = cached_snapshot(snapshot_path, session, args.z, args.rsi_period)
+                        signals = cached_snapshot(snapshot_path, session, args.z, args.rsi_period, history)
                         record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations,
                                                                         args.rsi_min, args.rsi_max)}
                 except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
@@ -335,7 +346,8 @@ def main():
                     if not args.loop:
                         raise
                     record = {"status": "paused", "reason": str(exc)}
-                    delay = 2 if args.command == "trade" else 30
+                if record.pop("confirmed_flat", False):
+                    flat_pairs.add(pair)
                 if "sample" in record:
                     latest_oscillators = {key: record[key] for key in Signals.__dataclass_fields__}
                     side = record["side"]
@@ -352,13 +364,13 @@ def main():
                 if ticker_statuses.get(pair) != ticker:
                     status_changed = True
                 ticker_statuses[pair] = ticker
-                due[pair] = time.monotonic() + delay
+                due[pair] = time.monotonic() + POLL_SECONDS
             if status_changed or time.monotonic() >= next_report:
                 report = {}
                 if latest_oscillators is None:
                     try:
                         latest_oscillators = asdict(cached_snapshot(
-                            snapshot_path, session, args.z, args.rsi_period))
+                            snapshot_path, session, args.z, args.rsi_period, history))
                     except (RuntimeError, ValueError, TypeError, KeyError, ArithmeticError,
                             OSError, sqlite3.Error, requests.RequestException) as exc:
                         report["oscillator_error"] = str(exc)
@@ -374,16 +386,16 @@ def main():
                 if args.command == "trade":
                     open_symbols = set()
                     try:
-                        for settlement in sorted({pair[-4:] for pair in selected}):
+                        for settlement in sorted({pair[-4:] for pair in selected if pair not in flat_pairs}):
                             open_symbols.update(client.open_order_symbols(settlement))
                         report["tickers_with_open_orders"] = [
-                            pair for pair in selected if symbols[pair] in open_symbols]
+                            pair for pair in selected if instruments[pair]["symbol"] in open_symbols]
                     except (RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
                         report["tickers_with_open_orders"] = None
                         report["open_orders_error"] = str(exc)
                 print(json.dumps(report, default=str), flush=True)
                 latest_oscillators = None
-                next_report = time.monotonic() + 30
+                next_report = time.monotonic() + POLL_SECONDS
             if not args.loop:
                 return
             time.sleep(max(0, min(due.values()) - time.monotonic()))

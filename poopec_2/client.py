@@ -10,10 +10,10 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from time import monotonic_ns, time as epoch_seconds
-from typing import TYPE_CHECKING, Protocol, Self, cast, runtime_checkable
-from urllib.error import HTTPError, URLError
+from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, build_opener
+
+import requests
 
 from poopec_2.validation import json_object, object_list, object_mapping, string
 
@@ -21,39 +21,6 @@ BYBIT_DEMO_URL = "https://api-demo.bybit.com"
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-
-
-def open_http(request: Request, *, timeout: float) -> object:
-    """Open an exchange request only over HTTP or HTTPS.
-
-    Returns:
-        The transport response stream.
-
-    Raises:
-        ValueError: If the configured exchange URL uses a non-HTTP scheme.
-
-    """
-    if urlsplit(request.full_url).scheme not in {"http", "https"}:
-        message = "Exchange requests require an HTTP or HTTPS URL"
-        raise ValueError(message)
-    return cast("object", build_opener().open(request, timeout=timeout))
-
-
-@runtime_checkable
-class ResponseStream(Protocol):
-    """Readable context manager returned by the HTTP transport."""
-
-    def read(self) -> bytes:
-        """Read the response body."""
-        ...
-
-    def __enter__(self) -> Self:
-        """Enter the response context."""
-        ...
-
-    def __exit__(self, *args: object) -> None:
-        """Release the response context."""
-        ...
 
 
 def response_rows(value: object) -> list[dict[str, object]]:
@@ -64,14 +31,6 @@ def response_rows(value: object) -> list[dict[str, object]]:
 
     """
     return [object_mapping(row) for row in object_list(value)]
-
-
-def _decode_response(handle: object) -> dict[str, object]:
-    if not isinstance(handle, ResponseStream):
-        message = "Expected a readable HTTP response"
-        raise TypeError(message)
-    with handle as response:
-        return json_object(response.read().decode())
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -108,6 +67,8 @@ class BybitLiveClient:
     recv_window: str = "5000"
     environment_name: str = "Bybit Demo Trading"
     user_agent: str = "poopec_2/1.0"
+
+    session: requests.Session = field(default_factory=requests.Session, repr=False, compare=False)
 
     _exchange_epoch_ms: int | None = field(default=None, init=False, repr=False)
 
@@ -151,30 +112,14 @@ class BybitLiveClient:
             "User-Agent": self.user_agent,
         }
         data = body_text.encode() if body_text else None
-        if scheme == "http":
-            request = Request(
-                f"http://{url.removeprefix('http://')}",
-                data=data,
-                method=method,
-                headers=headers,
-            )
-        else:
-            request = Request(
-                f"https://{url.removeprefix('https://')}",
-                data=data,
-                method=method,
-                headers=headers,
-            )
         try:
-            payload = _decode_response(open_http(request, timeout=self.timeout))
-        except HTTPError as exc:
-            with exc:
-                detail = exc.read().decode(errors="replace")[:500]
-            message = f"{self.environment_name} HTTP {exc.code}: {detail}"
-            raise BybitLiveError(message) from None
-        except (URLError, TimeoutError, TypeError, json.JSONDecodeError) as exc:
-            message = f"{self.environment_name} request failed: {exc}"
-            raise BybitLiveError(message) from None
+            with self.session.request(method, url, data=data, headers=headers,
+                                      timeout=self.timeout, allow_redirects=False) as response:
+                if response.status_code != 200:
+                    raise BybitLiveError(f"{self.environment_name} HTTP {response.status_code}")
+                payload = json_object(response.text)
+        except (requests.RequestException, TypeError, json.JSONDecodeError) as exc:
+            raise BybitLiveError(f"{self.environment_name} request failed: {exc}") from None
         if payload.get("retCode") != 0:
             detail = payload.get("retMsg", "unexpected response")
             message = (

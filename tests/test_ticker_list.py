@@ -55,6 +55,24 @@ class TickerListTest(unittest.TestCase):
                 self.assertEqual(set(db.execute("SELECT pair FROM config")), {(pair,) for pair in expected})
             self.assertEqual(len({c.kwargs["shared"] for c in cycle.call_args_list}), 1)
 
+    def test_single_idle_pair_reports_orders_from_reconciliation(self):
+        now = datetime.now(UTC)
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {
+            "BYBIT_API_KEY": "test", "BYBIT_API_SECRET": "test",
+            "POOPEC_STOP_PCT": "1", "POOPEC_TARGET_PCT": "2",
+            "POOPEC_EXECUTION_PAIRS": "BTCUSDT", "XDG_STATE_HOME": state,
+        }, clear=True), patch.object(sys, "argv", ["poopec_2", "trade"]), patch(
+            "poopec_2.cli.cached_snapshot", return_value=Signals(now, 0, False)
+        ), patch("poopec_2.cli.BybitLiveClient") as factory, redirect_stdout(StringIO()) as output:
+            client = factory.return_value
+            client.linear_perpetual.return_value = {"symbol": "BTCUSDT"}
+            client.position.return_value = None
+            client.has_open_orders.return_value = False
+            main()
+            self.assertEqual(json.loads(output.getvalue())["tickers_with_open_orders"], [])
+            client.has_open_orders.assert_called_once_with("BTCUSDT")
+            client.open_order_symbols.assert_not_called()
+
     def test_reject_duplicate_or_empty_allocation_slots(self):
         for value in ("DOGEUSDT,dogeusdt", "DOGEUSDT,", ""):
             with patch.dict(os.environ, {"POOPEC_EXECUTION_PAIRS": value}), self.assertRaises(ValueError):

@@ -61,18 +61,44 @@ def loan_score(session, now):
     return (ratios[-1] - fmean(ratios)) / deviation if deviation else None
 
 
-def spot_signals(session, sample, rsi_period):
-    end = int(sample.timestamp() * 1000)
-    count = LOOKBACK + 1
+def fetch_spot_rows(session, end, limit):
     response = session.get("https://api.bybit.com/v5/market/kline", params={
         "category": "spot", "symbol": "BTCUSDT", "interval": "5",
-        "end": end - 1, "limit": 1000,
+        "end": end - 1, "limit": limit,
     }, timeout=12)
     response.raise_for_status()
     payload = response.json()
     if payload["retCode"] != 0:
-        return None, None
-    rows = sorted(payload["result"]["list"], key=lambda row: int(row[0]))
+        return []
+    return sorted(payload["result"]["list"], key=lambda row: int(row[0]))
+
+
+def spot_rows(session, end, history):
+    if history:
+        missing = (end - STEP - int(history[-1][0])) // STEP
+        if missing == 0:
+            return history
+        if 0 < missing < 1000:
+            extra = fetch_spot_rows(session, end, missing)
+            expected = range(end - missing * STEP, end, STEP)
+            if [int(row[0]) for row in extra] == list(expected):
+                history[:] = (history + extra)[-1000:]
+                return history
+
+    rows = fetch_spot_rows(session, end, 1000)
+    if history is not None:
+        stamps = [int(row[0]) for row in rows]
+        if stamps and stamps == list(range(end - len(rows) * STEP, end, STEP)):
+            history[:] = rows
+        else:
+            history.clear()
+    return rows
+
+
+def spot_signals(session, sample, rsi_period, history=None):
+    end = int(sample.timestamp() * 1000)
+    count = LOOKBACK + 1
+    rows = spot_rows(session, end, history)
     recent = rows[-count:]
     stamps = [int(row[0]) for row in recent]
     if not stamps or stamps[-1] != end - STEP:
@@ -108,7 +134,7 @@ def rsi_confirmation(value, lower, upper):
     return None if value is None else lower < value < upper
 
 
-def snapshot(session: requests.Session, z_border=1.5, rsi_period=14) -> Signals:
+def snapshot(session: requests.Session, z_border=1.5, rsi_period=14, history=None) -> Signals:
     if not isfinite(z_border) or z_border <= 0:
         raise ValueError("z border must be finite and positive")
     now = datetime.now(UTC)
@@ -118,7 +144,9 @@ def snapshot(session: requests.Session, z_border=1.5, rsi_period=14) -> Signals:
     except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError, OSError):
         loan = None
     try:
-        retest, price_rsi = spot_signals(session, sample, rsi_period)
+        retest, price_rsi = spot_signals(session, sample, rsi_period, history)
     except (requests.RequestException, OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
         retest, price_rsi = None, None
+    if history is not None and (retest is None or price_rsi is None):
+        history.clear()
     return Signals(sample, loan, retest, z_border, price_rsi)
