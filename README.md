@@ -41,3 +41,30 @@ Systemd assigns the service a dedicated `poopec_2` identity. The runtime has a r
 For subsequent updates run `sh install.sh` and `sudo systemctl restart poopec_2.service`. Stop with `sudo systemctl stop poopec_2.service`. Existing exchange orders and positions remain on Bybit. Before changing accounts or exit settings, reconcile pending entries and verify the old symbol is flat with no open orders.
 
 Run offline tests with `uv run --locked python -m unittest discover -s tests`.
+
+### Hourly BTC option-level entries
+
+The systemd service uses GEX entries for BTCUSDT. For a CLI run, set
+`POOPEC_GEX_PAIR=BTCUSDT` and run `poopec_2 trade --loop`. The pair must be
+among the configured execution pairs. BTCUSDC is also supported. An empty
+value in the environment file disables this strategy. Other pairs continue
+using oscillator entries.
+
+At startup and in each new UTC hour the bot downloads the Deribit BTC chain,
+calculates strike exposures, and ranks the two strongest calls and puts within
+20% of the index. It sells $100 below the nearest ranked call above the index
+and buys $100 above the nearest ranked put below it. A side without an eligible
+passive price is skipped. Each entry uses the pair's usual wallet allocation,
+side restriction and attached stop loss and take profit.
+
+Each successful calculation appends a row to `gex_history.csv` in the bot's
+state directory (under `mainnet/` for mainnet). This includes startup
+recalculations. Rows contain the UTC snapshot time, pair, index, contract
+count, net and gross GEX, balance, ranked strikes and side exposures, and
+calculated buy/sell prices. Missing levels are blank.
+
+The minute poll keeps each resting entry at its submitted price and quantity,
+even if the latest calculated level moves or disappears. Only a missing side
+uses the latest calculated price. An open position or unrelated order blocks new entries.
+After a fill, the next poll cancels the opposite entry. The orders are independent
+on Bybit, so both can execute between polls.

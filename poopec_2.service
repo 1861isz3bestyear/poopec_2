@@ -9,6 +9,7 @@ User=poopec_2
 StateDirectory=poopec_2
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/poopec_2
+Environment=POOPEC_GEX_PAIR=BTCUSDT
 EnvironmentFile=/etc/poopec_2/live.env
 ExecStart=/opt/poopec_2/current/.venv/bin/poopec_2 trade --loop
 UMask=0077

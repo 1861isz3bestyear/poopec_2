@@ -311,6 +311,30 @@ class BybitLiveClient:
                 return rows[0]
         return None
 
+    def active_orders(self, symbol):
+        params = {"category": "linear", "symbol": symbol, "openOnly": 0, "limit": 50}
+        rows = []
+        while True:
+            result = self._request("GET", "/v5/order/realtime", params)
+            rows.extend(response_rows(result["list"]))
+            if not result.get("nextPageCursor"):
+                return rows
+            params["cursor"] = string(result["nextPageCursor"])
+
+    def cancel_entry(self, symbol, order_id):
+        self._request("POST", "/v5/order/cancel", {
+            "category": "linear", "symbol": symbol, "orderId": order_id,
+        })
+
+    def limit_entry(self, symbol, entry, price):
+        return self._request("POST", "/v5/order/create", {
+            "category": "linear", "symbol": symbol, "side": entry.side,
+            "orderType": "Limit", "timeInForce": "PostOnly", "positionIdx": 0,
+            "price": format(price, "f"), "qty": format(entry.quantity, "f"),
+            "orderLinkId": entry.link, "stopLoss": format(entry.stop, "f"),
+            "takeProfit": format(entry.target, "f"), "tpslMode": "Full",
+        })["orderId"]
+
     def open_order_symbols(self, settlement: str) -> set[str]:
         params = {"category": "linear", "settleCoin": settlement, "openOnly": 0, "limit": 50}
         symbols = set()

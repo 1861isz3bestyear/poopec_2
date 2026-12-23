@@ -17,6 +17,7 @@ from pathlib import Path
 import requests
 
 from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
+from .gex import levels, reconcile_levels, save_snapshot
 from .journal import Journal, trading_journal
 from .state import connect, state_root
 from .protection import exits, positive, reconcile
@@ -315,6 +316,10 @@ def main():
             refreshed = dict.fromkeys(selected, time.monotonic())
         else:
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        gex_pair = os.getenv("POOPEC_GEX_PAIR", "").strip().upper()
+        if gex_pair and gex_pair not in {"BTCUSDT", "BTCUSDC"}:
+            parser.error("POOPEC_GEX_PAIR must be BTCUSDT or BTCUSDC")
+        gex_hour = None
         history = []
         due = dict.fromkeys(selected, 0.0)
         ticker_statuses = {}
@@ -332,11 +337,27 @@ def main():
                         if time.monotonic() - refreshed[pair] >= 3600:
                             instruments[pair] = client.linear_perpetual(pair)
                             refreshed[pair] = time.monotonic()
-                        record = trade_cycle(client, settings[pair], journal, session,
-                                             min_confirmations=args.min_confirmations,
-                                             rsi_min=args.rsi_min, rsi_max=args.rsi_max,
-                                             shared=snapshot_path, z_border=args.z, rsi_period=args.rsi_period,
-                                             info=instruments[pair], history=history)
+                        if pair == gex_pair:
+                            hour = int(time.time() // 3600)
+                            if hour != gex_hour:
+                                tick = positive(instruments[pair]["priceFilter"]["tickSize"])
+                                prices, exposure = levels(session, tick)
+                                save_snapshot(root / "gex_history.csv", pair, prices, exposure)
+                                gex_hour = hour
+                            active = journal.active() is not None
+                            blocked = (active or journal.cooling_down(settings[pair].entry_gap_seconds)
+                                       or (not settings[pair].allow_reentry and journal.entered()))
+                            status = reconcile_levels(client, instruments[pair], settings[pair],
+                                                      prices, hour, blocked)
+                            if active:
+                                status = reconcile(client, journal, settings[pair], instruments[pair])
+                            record = {"status": status, "levels": prices, **exposure}
+                        else:
+                            record = trade_cycle(client, settings[pair], journal, session,
+                                                 min_confirmations=args.min_confirmations,
+                                                 rsi_min=args.rsi_min, rsi_max=args.rsi_max,
+                                                 shared=snapshot_path, z_border=args.z, rsi_period=args.rsi_period,
+                                                 info=instruments[pair], history=history)
                     else:
                         signals = cached_snapshot(snapshot_path, session, args.z, args.rsi_period, history)
                         record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations,

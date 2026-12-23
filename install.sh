@@ -14,6 +14,8 @@ sudo chmod 0755 "$release"
 sudo install -m 0644 "$project/pyproject.toml" "$project/uv.lock" "$project/.python-version" "$release/"
 sudo install -d -m 0755 "$release/poopec_2"
 sudo install -m 0644 "$project"/poopec_2/*.py "$release/poopec_2/"
+sudo install -d -m 0755 "$release/poopec_2/gex_calculator"
+sudo install -m 0644 "$project"/poopec_2/gex_calculator/*.py "$release/poopec_2/gex_calculator/"
 sudo env UV_PYTHON_INSTALL_DIR="$app/python" UV_LINK_MODE=copy "$uv_bin" sync \
     --project "$release" --locked --managed-python --no-editable
 sudo install -d -m 0700 "$config"
