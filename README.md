@@ -42,32 +42,25 @@ For subsequent updates run `sh install.sh` and `sudo systemctl restart poopec_2.
 
 Run offline tests with `uv run --locked python -m unittest discover -s tests`.
 
-### Hourly BTC option-level entries
+### Option levels oscillator
 
-The systemd service uses GEX entries for BTCUSDT. For a CLI run, set
-`POOPEC_GEX_PAIR=BTCUSDT` and run `poopec_2 trade --loop`. The pair must be
-among the configured execution pairs. BTCUSDC is also supported. An empty
-value in the environment file disables this strategy. Other pairs continue
-using oscillator entries.
+The service enables this entry check for BTCUSDT. Set
+`POOPEC_OPTION_LEVELS_PAIR=BTCUSDT` or `BTCUSDC` to select the pair, or use
+an empty value to disable it. Existing `POOPEC_GEX_PAIR` settings remain valid.
 
-At startup and in each new UTC hour the bot downloads the Deribit BTC chain,
-calculates strike exposures, and ranks the two strongest calls and puts within
-20% of the index. It sells $100 below the nearest ranked call above the index
-and buys $100 above the nearest ranked put below it. A side without an eligible
-passive price is skipped. Each entry uses the pair's usual wallet allocation,
-side restriction and attached stop loss and take profit.
+For a regular market entry candidate, the bot ranks the two strongest BTC calls
+and puts within 20% of the Deribit index. It uses their actual strike prices.
+The ticker reports `option_levels_confirm: false` if any strike lies strictly
+between the current execution quote and the tick-rounded take profit. Otherwise
+it reports true. A strike equal to either endpoint passes, as does an empty
+set of ranked levels from a successful calculation. The check applies to buys
+and sells alongside the existing entry confirmations.
 
-Each successful calculation appends a row to `gex_history.csv` in the bot's
-state directory (under `mainnet/` for mainnet). This includes startup
-recalculations. Rows contain the UTC snapshot time, pair, index, contract
-count, net and gross GEX, balance, ranked strikes and side exposures, and
-calculated buy/sell prices. Missing levels are blank.
-
-The minute poll keeps each resting entry at its submitted price and quantity,
-even if the latest calculated level moves or disappears. Only a missing side
-uses the latest calculated price. An open position or unrelated order blocks new entries.
-After a fill, the next poll cancels the opposite entry. The orders are independent
-on Bybit, so both can execute between polls.
+The first candidate each UTC hour refreshes the levels and writes the ranked
+strikes and exposures to `option_levels_history.csv`. A failed refresh pauses
+entry for the pair and is retried on a subsequent candidate. Before upgrading,
+review any resting `p2-gex-` orders on Bybit. They can still fill until canceled,
+and outstanding orders block new market entries.
 
 ### Hand-marked fan entry confirmation
 
@@ -80,8 +73,8 @@ environment:
     POOPEC_FAN_JSON_BTCUSDT=/etc/poopec_2/BTCUSDT-fans.json
 
 Each symbol uses its own export. Replace the JSON file atomically to update
-levels for the next order check. On a new market or GEX limit entry, the ticker
-report includes `fan_confirm` (per side for GEX). False blocks submission when
+levels for the next order check. On a new market entry, the ticker
+report includes `fan_confirm`. False blocks submission when
 any confirmed ray falls strictly between the latest quoted price and the
 order's tick-rounded TP. A ray exactly at either endpoint passes. Future fans
 are ignored until their confirmation timestamp. With no file configured the
