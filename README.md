@@ -68,3 +68,22 @@ even if the latest calculated level moves or disappears. Only a missing side
 uses the latest calculated price. An open position or unrelated order blocks new entries.
 After a fill, the next poll cancels the opposite entry. The orders are independent
 on Bybit, so both can execute between polls.
+
+### Hand-marked fan entry confirmation
+
+In backtest_web choose **Fans → Mark by hand**, mark A and B, then click
+**Calculate rays parameters**. Copy the complete JSON array into a file readable
+by the service, for example `/etc/poopec_2/BTCUSDT-fans.json`. Set the matching
+variable in `/etc/poopec_2/live.env` and restart the service after changing the
+environment:
+
+    POOPEC_FAN_JSON_BTCUSDT=/etc/poopec_2/BTCUSDT-fans.json
+
+Each symbol uses its own export. Replace the JSON file atomically to update
+levels for the next order check. On a new market or GEX limit entry, the ticker
+report includes `fan_confirm` (per side for GEX). False blocks submission when
+any confirmed ray falls strictly between the latest quoted price and the
+order's tick-rounded TP. A ray exactly at either endpoint passes. Future fans
+are ignored until their confirmation timestamp. With no file configured the
+filter is disabled for that symbol. An unreadable or invalid configured export
+prevents entry. Updating a fan affects new submissions only.

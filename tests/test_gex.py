@@ -44,13 +44,19 @@ class GexTest(unittest.TestCase):
         buy = dict(side="Buy", price="45100", orderType="Limit",
                    orderLinkId="p2-gex-buy", orderId="buy")
         sell = buy | dict(side="Sell", price="49900", orderLinkId="p2-gex-sell", orderId="sell")
-        client.active_orders.side_effect = [[buy, sell], [buy]]
+        client.active_orders.side_effect = [[buy, sell], [buy], [buy]]
         info = dict(symbol="BTCUSDT", priceFilter=dict(tickSize="0.1"),
                     lotSizeFilter=dict(qtyStep="0.001", minOrderQty="0.001", maxOrderQty="10"))
         args = (client, info, OrderSettings(Decimal(1), Decimal(2)),
                 {"Buy": Decimal(45100), "Sell": Decimal(47900)}, 10, False)
         reconcile_levels(*args)
         client.cancel_entry.assert_not_called()
+        client.limit_entry.assert_not_called()
+        status = {}
+        with patch("poopec_2.gex.fan_confirmation", return_value=False) as confirm:
+            reconcile_levels(*args, fan_status=status)
+        confirm.assert_called_once_with("BTCUSDT", Decimal(46212), Decimal(46942))
+        self.assertEqual(status, {"fan_confirm": {"Sell": False}})
         client.limit_entry.assert_not_called()
         reconcile_levels(*args)
         _, entry, price = client.limit_entry.call_args.args

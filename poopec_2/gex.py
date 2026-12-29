@@ -5,6 +5,7 @@ import hashlib
 import math
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
+from .fan import fan_confirmation
 from .client import PendingEntry
 from .gex_calculator.deribit import fetch_snapshot
 from .gex_calculator.model import ranked_walls, strike_exposures
@@ -52,7 +53,7 @@ def save_snapshot(path, pair, prices, exposure):
         writer.writerow(row)
 
 
-def reconcile_levels(client, info, settings, prices, hour, blocked):
+def reconcile_levels(client, info, settings, prices, hour, blocked, fan_status=None):
     symbol = info["symbol"]
     rows = client.active_orders(symbol)
     owned = [r for r in rows if str(r.get("orderLinkId", "")).startswith(PREFIX)
@@ -86,6 +87,11 @@ def reconcile_levels(client, info, settings, prices, hour, blocked):
             ):
                 raise ValueError("GEX entry size outside configured or exchange limits")
             stop, target = exits(price, tick, side, settings)
+            confirmation = fan_confirmation(settings.execution_pair, last, target)
+            if confirmation is not None and fan_status is not None:
+                fan_status.setdefault("fan_confirm", {})[side] = confirmation
+            if confirmation is False:
+                continue
             client.limit_entry(symbol, PendingEntry(side=side, quantity=qty, stop=stop,
                                                     target=target, link=link), price)
     return "GEX levels reconciled"

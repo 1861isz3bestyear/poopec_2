@@ -17,6 +17,7 @@ from pathlib import Path
 import requests
 
 from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
+from .fan import fan_confirmation
 from .gex import levels, reconcile_levels, save_snapshot
 from .journal import Journal, trading_journal
 from .state import connect, state_root
@@ -97,7 +98,7 @@ class OrderSettings:
         )
 
 
-def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_min=35, rsi_max=65):
+def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_min=35, rsi_max=65, fan_status=None):
     candle = signals.sample.isoformat()
     symbol = info["symbol"]
     if journal.processed(candle):
@@ -136,6 +137,11 @@ def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_m
         raise RuntimeError("Position or outstanding order blocks entry")
     if signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max) != side:
         return None
+    confirmation = fan_confirmation(settings.execution_pair, price, target)
+    if confirmation is not None and fan_status is not None:
+        fan_status["fan_confirm"] = confirmation
+    if confirmation is False:
+        return None
     entry = PendingEntry(side=side, quantity=qty, stop=stop, target=target, link=link)
     if not journal.record(candle, signals, symbol, entry, settings.entry_gap_seconds):
         return None
@@ -158,9 +164,10 @@ def trade_cycle(client, settings, journal, session, min_confirmations=3, shared=
     if journal.cooling_down(settings.entry_gap_seconds):
         return {"status": "entry cooldown", "confirmed_flat": True}
     signals = cached_snapshot(shared, session, z_border, rsi_period, history) if shared else snapshot(session, z_border, rsi_period)
-    order_id = execute(client, signals, settings, journal, info, min_confirmations, rsi_min, rsi_max)
+    fan_status = {}
+    order_id = execute(client, signals, settings, journal, info, min_confirmations, rsi_min, rsi_max, fan_status)
     side = signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max)
-    return asdict(signals) | {
+    return asdict(signals) | fan_status | {
         "side": side,
         "order_id": order_id,
         "confirmed_flat": order_id is None and side is None,
@@ -347,11 +354,12 @@ def main():
                             active = journal.active() is not None
                             blocked = (active or journal.cooling_down(settings[pair].entry_gap_seconds)
                                        or (not settings[pair].allow_reentry and journal.entered()))
+                            fan_status = {}
                             status = reconcile_levels(client, instruments[pair], settings[pair],
-                                                      prices, hour, blocked)
+                                                      prices, hour, blocked, fan_status)
                             if active:
                                 status = reconcile(client, journal, settings[pair], instruments[pair])
-                            record = {"status": status, "levels": prices, **exposure}
+                            record = {"status": status, "levels": prices, **fan_status, **exposure}
                         else:
                             record = trade_cycle(client, settings[pair], journal, session,
                                                  min_confirmations=args.min_confirmations,
@@ -380,6 +388,8 @@ def main():
                         ticker = {"status": "signal", "side": side}
                     else:
                         ticker = {"status": "entry skipped", "side": side}
+                    if "fan_confirm" in record:
+                        ticker["fan_confirm"] = record["fan_confirm"]
                 else:
                     ticker = record
                 if ticker_statuses.get(pair) != ticker:
