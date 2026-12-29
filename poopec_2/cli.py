@@ -18,7 +18,7 @@ import requests
 
 from .client import BybitLiveClient, OrderPermissionDenied, PendingEntry
 from .fan import fan_confirmation
-from .gex import levels, reconcile_levels, save_snapshot
+from .option_levels import HourlyOptionLevels, option_levels_confirm
 from .journal import Journal, trading_journal
 from .state import connect, state_root
 from .protection import exits, positive, reconcile
@@ -98,7 +98,7 @@ class OrderSettings:
         )
 
 
-def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_min=35, rsi_max=65, fan_status=None):
+def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_min=35, rsi_max=65, confirmations_report=None, option_levels=None):
     candle = signals.sample.isoformat()
     symbol = info["symbol"]
     if journal.processed(candle):
@@ -117,6 +117,7 @@ def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_m
         journal.record(candle, signals, symbol)
         return None
     lot = info["lotSizeFilter"]
+    strikes = option_levels.current() if option_levels is not None else None
     price = positive(client.last_price(symbol))
     allocation = settings.allocation(client)
     step = positive(lot["qtyStep"])
@@ -138,8 +139,14 @@ def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_m
     if signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max) != side:
         return None
     confirmation = fan_confirmation(settings.execution_pair, price, target)
-    if confirmation is not None and fan_status is not None:
-        fan_status["fan_confirm"] = confirmation
+    if confirmation is not None and confirmations_report is not None:
+        confirmations_report["fan_confirm"] = confirmation
+    if strikes is not None:
+        allowed = option_levels_confirm(price, strikes, target)
+        if confirmations_report is not None:
+            confirmations_report["option_levels_confirm"] = allowed
+        if not allowed:
+            return None
     if confirmation is False:
         return None
     entry = PendingEntry(side=side, quantity=qty, stop=stop, target=target, link=link)
@@ -153,7 +160,7 @@ def execute(client, signals, settings, journal, info, min_confirmations=3, rsi_m
 
 
 def trade_cycle(client, settings, journal, session, min_confirmations=3, shared=None,
-                z_border=1.5, rsi_period=14, rsi_min=35, rsi_max=65, info=None, history=None):
+                z_border=1.5, rsi_period=14, rsi_min=35, rsi_max=65, info=None, history=None, option_levels=None):
     if info is None:
         info = client.linear_perpetual(settings.execution_pair)
     status = reconcile(client, journal, settings, info)
@@ -164,10 +171,10 @@ def trade_cycle(client, settings, journal, session, min_confirmations=3, shared=
     if journal.cooling_down(settings.entry_gap_seconds):
         return {"status": "entry cooldown", "confirmed_flat": True}
     signals = cached_snapshot(shared, session, z_border, rsi_period, history) if shared else snapshot(session, z_border, rsi_period)
-    fan_status = {}
-    order_id = execute(client, signals, settings, journal, info, min_confirmations, rsi_min, rsi_max, fan_status)
+    confirmations_report = {}
+    order_id = execute(client, signals, settings, journal, info, min_confirmations, rsi_min, rsi_max, confirmations_report, option_levels)
     side = signals.side(datetime.now(UTC), min_confirmations, rsi_min, rsi_max)
-    return asdict(signals) | fan_status | {
+    return asdict(signals) | confirmations_report | {
         "side": side,
         "order_id": order_id,
         "confirmed_flat": order_id is None and side is None,
@@ -323,10 +330,11 @@ def main():
             refreshed = dict.fromkeys(selected, time.monotonic())
         else:
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        gex_pair = os.getenv("POOPEC_GEX_PAIR", "").strip().upper()
-        if gex_pair and gex_pair not in {"BTCUSDT", "BTCUSDC"}:
-            parser.error("POOPEC_GEX_PAIR must be BTCUSDT or BTCUSDC")
-        gex_hour = None
+        option_pair = os.getenv("POOPEC_OPTION_LEVELS_PAIR", os.getenv("POOPEC_GEX_PAIR",
+                                os.getenv("POOPEC_DEFAULT_OPTION_LEVELS_PAIR", ""))).strip().upper()
+        if option_pair and option_pair not in {"BTCUSDT", "BTCUSDC"}:
+            parser.error("POOPEC_OPTION_LEVELS_PAIR must be BTCUSDT or BTCUSDC")
+        oscillator = HourlyOptionLevels(session, root / "option_levels_history.csv", option_pair)
         history = []
         due = dict.fromkeys(selected, 0.0)
         ticker_statuses = {}
@@ -344,28 +352,12 @@ def main():
                         if time.monotonic() - refreshed[pair] >= 3600:
                             instruments[pair] = client.linear_perpetual(pair)
                             refreshed[pair] = time.monotonic()
-                        if pair == gex_pair:
-                            hour = int(time.time() // 3600)
-                            if hour != gex_hour:
-                                tick = positive(instruments[pair]["priceFilter"]["tickSize"])
-                                prices, exposure = levels(session, tick)
-                                save_snapshot(root / "gex_history.csv", pair, prices, exposure)
-                                gex_hour = hour
-                            active = journal.active() is not None
-                            blocked = (active or journal.cooling_down(settings[pair].entry_gap_seconds)
-                                       or (not settings[pair].allow_reentry and journal.entered()))
-                            fan_status = {}
-                            status = reconcile_levels(client, instruments[pair], settings[pair],
-                                                      prices, hour, blocked, fan_status)
-                            if active:
-                                status = reconcile(client, journal, settings[pair], instruments[pair])
-                            record = {"status": status, "levels": prices, **fan_status, **exposure}
-                        else:
-                            record = trade_cycle(client, settings[pair], journal, session,
-                                                 min_confirmations=args.min_confirmations,
-                                                 rsi_min=args.rsi_min, rsi_max=args.rsi_max,
-                                                 shared=snapshot_path, z_border=args.z, rsi_period=args.rsi_period,
-                                                 info=instruments[pair], history=history)
+                        record = trade_cycle(client, settings[pair], journal, session,
+                                             min_confirmations=args.min_confirmations,
+                                             rsi_min=args.rsi_min, rsi_max=args.rsi_max,
+                                             shared=snapshot_path, z_border=args.z, rsi_period=args.rsi_period,
+                                             info=instruments[pair], history=history,
+                                             option_levels=oscillator if pair == option_pair else None)
                     else:
                         signals = cached_snapshot(snapshot_path, session, args.z, args.rsi_period, history)
                         record = asdict(signals) | {"side": signals.side(datetime.now(UTC), args.min_confirmations,
@@ -388,8 +380,9 @@ def main():
                         ticker = {"status": "signal", "side": side}
                     else:
                         ticker = {"status": "entry skipped", "side": side}
-                    if "fan_confirm" in record:
-                        ticker["fan_confirm"] = record["fan_confirm"]
+                    for field in ("fan_confirm", "option_levels_confirm"):
+                        if field in record:
+                            ticker[field] = record[field]
                 else:
                     ticker = record
                 if ticker_statuses.get(pair) != ticker:

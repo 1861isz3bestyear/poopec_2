@@ -111,7 +111,18 @@ class OscillatorTest(TestCase):
         neutral = Signals(now, 0, True, price_rsi=50)
         self.assertIsNone(execute(client, neutral, settings, journal, info))
         client.tunnel_market_order.assert_not_called()
-        execute(client, signals, settings, journal, info)
+        levels = Mock()
+        levels.current.return_value = [Decimal(99000)]
+        report = {}
+        self.assertIsNone(execute(client, signals, settings, journal, info,
+                                  confirmations_report=report, option_levels=levels))
+        self.assertEqual(report, {"option_levels_confirm": False})
+        client.tunnel_market_order.assert_not_called()
+        client.reset_mock()
+        levels.current.return_value = [Decimal(97000)]
+        execute(client, signals, settings, journal, info,
+                confirmations_report=report, option_levels=levels)
+        self.assertTrue(report["option_levels_confirm"])
         self.assertIsNone(execute(client, signals, settings, journal, info))
         client.tunnel_market_order.assert_called_once()
         entry = client.tunnel_market_order.call_args.args[0]
